@@ -61,6 +61,16 @@ app.use(cors({
   credentials: true
 }));
 
+// IP Blocklist
+const blockedIPs = ['47.15.9.230', '144.16.223.143', '47.9.95.192', '47.9.77.229'];
+app.use((req, res, next) => {
+  const clientIP = req.ip || req.connection.remoteAddress;
+  if (clientIP && (blockedIPs.includes(clientIP) || blockedIPs.some(ip => clientIP.includes(ip)))) {
+    return res.status(403).json({ success: false, message: 'Access denied: Suspicious activity detected.' });
+  }
+  next();
+});
+
 // Rate limiting
 const limiter = rateLimit({
   windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000, // 15 minutes

@@ -7,8 +7,41 @@ const APITXT_AUTH_KEY = process.env.APITXT_AUTH_KEY || '5sM9Kkva6cBecF9Z1tNyyrl_
 const APITXT_BASE_URL = 'https://apitxt.com/api/sendOTP';
 
 // Optional overrides from .env
-const APITXT_CHANNEL    = (process.env.APITXT_CHANNEL    || 'sms').toLowerCase();  // 'sms' | 'whatsapp' | 'voice'
-const APITXT_TEMPLATE_ID = process.env.APITXT_TEMPLATE_ID || null;  // numeric template_id (SMS only)
+const APITXT_CHANNEL     = (process.env.APITXT_CHANNEL || 'sms').toLowerCase(); // 'sms' | 'whatsapp' | 'voice'
+const APITXT_TEMPLATE_ID = process.env.APITXT_TEMPLATE_ID || null;              // numeric template_id (SMS only)
+
+// ─── ANTI-SPAM: Hard Global Counter (works regardless of middleware) ───────────
+// This runs INSIDE the SMS sending function — no middleware needed.
+// Even if the attacker bypasses rate limiting or uses new IPs, this will block them.
+
+const GLOBAL_MAX_PER_MINUTE = 5; // Max 5 SMS globally per minute
+const PHONE_MAX_PER_10MIN   = 3; // Max 3 OTPs per phone per 10 minutes
+
+let globalSmsLog = [];     // Array of timestamps
+const phoneSmsLog = {};    // { phone: [timestamp, ...] }
+
+const isGlobalSpam = () => {
+  const now = Date.now();
+  globalSmsLog = globalSmsLog.filter(ts => now - ts < 60 * 1000); // keep last 1 minute
+  if (globalSmsLog.length >= GLOBAL_MAX_PER_MINUTE) {
+    console.warn(`[ANTI-SPAM] 🚨 GLOBAL limit hit! ${globalSmsLog.length} SMS in last 1 min. BLOCKING all OTPs.`);
+    return true;
+  }
+  globalSmsLog.push(now);
+  return false;
+};
+
+const isPhoneSpam = (phone) => {
+  const now = Date.now();
+  if (!phoneSmsLog[phone]) phoneSmsLog[phone] = [];
+  phoneSmsLog[phone] = phoneSmsLog[phone].filter(ts => now - ts < 10 * 60 * 1000); // keep last 10 min
+  if (phoneSmsLog[phone].length >= PHONE_MAX_PER_10MIN) {
+    console.warn(`[ANTI-SPAM] 🚨 PHONE limit hit for ${phone}! ${phoneSmsLog[phone].length} OTPs in 10 min. BLOCKING.`);
+    return true;
+  }
+  phoneSmsLog[phone].push(now);
+  return false;
+};
 
 // ─── Send OTP via apitxt.com ──────────────────────────────────────────────────
 /**
@@ -28,6 +61,23 @@ const sendViaApitxt = async (phoneNumber, otp, channel = APITXT_CHANNEL) => {
       userMessage: 'Valid 10-digit Indian mobile number enter karein.'
     };
   }
+
+  // ── ANTI-SPAM HARD BLOCK (fires before any API call) ─────────────────────────
+  if (isGlobalSpam()) {
+    return {
+      success: false,
+      errorCode: 'GLOBAL_SPAM_BLOCK',
+      userMessage: 'System busy hai. Thodi der baad try karein.'
+    };
+  }
+  if (isPhoneSpam(formattedPhone)) {
+    return {
+      success: false,
+      errorCode: 'PHONE_SPAM_BLOCK',
+      userMessage: 'Is number par bahut zyada OTP request aayi hai. 10 minute baad try karein.'
+    };
+  }
+  // ─────────────────────────────────────────────────────────────────────────────
 
   // apitxt accepts number with country code, no '+' prefix (e.g. 919999999999)
   const mobile = formattedPhone.replace('+', '');

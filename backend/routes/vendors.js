@@ -424,27 +424,33 @@ router.get('/:id/orders', async (req, res) => {
   try {
     const { status, limit = 20, page = 1 } = req.query;
     
-    // Get restaurant IDs for this vendor
-    const restaurants = await Restaurant.find({ vendorId: req.params.id }).select('_id');
-    const restaurantIds = restaurants.map(r => r._id);
-    
-    if (restaurantIds.length === 0) {
-      return res.json({
-        success: true,
-        data: [],
-        pagination: {
-          page: parseInt(page),
-          limit: parseInt(limit),
-          total: 0,
-          pages: 0
-        }
-      });
+    // Check vendor type
+    const vendor = await Vendor.findById(req.params.id);
+    if (!vendor) return res.status(404).json({ success: false, message: 'Vendor not found' });
+
+    let query = { isActive: true };
+
+    if (vendor.vendorType === 'gaon_mart') {
+      query.vendorId = vendor._id;
+    } else {
+      // Get restaurant IDs for this vendor
+      const restaurants = await Restaurant.find({ vendorId: req.params.id }).select('_id');
+      const restaurantIds = restaurants.map(r => r._id);
+      
+      if (restaurantIds.length === 0) {
+        return res.json({
+          success: true,
+          data: [],
+          pagination: {
+            page: parseInt(page),
+            limit: parseInt(limit),
+            total: 0,
+            pages: 0
+          }
+        });
+      }
+      query.restaurantId = { $in: restaurantIds };
     }
-    
-    let query = { 
-      restaurantId: { $in: restaurantIds },
-      isActive: true 
-    };
     
     if (status) {
       query.status = status;
@@ -883,6 +889,15 @@ router.post('/:vendorId/menu', verifyToken, getUser, requireVendor, uploadImage,
     const isVeg = req.body.isVeg === 'true' || req.body.isVeg === true;
     const isAvailable = req.body.isAvailable === 'true' || req.body.isAvailable === true;
     const preparationTime = req.body.preparationTime ? parseInt(req.body.preparationTime) : 15;
+    
+    let addons = [];
+    if (req.body.addons) {
+      try {
+        addons = typeof req.body.addons === 'string' ? JSON.parse(req.body.addons) : req.body.addons;
+      } catch (e) {
+        console.warn('Could not parse addons JSON');
+      }
+    }
 
     // Find vendor and their restaurant
     const vendor = await Vendor.findById(vendorId);
@@ -913,7 +928,8 @@ router.post('/:vendorId/menu', verifyToken, getUser, requireVendor, uploadImage,
       image: req.imageInfo ? {
         url: req.imageInfo.url,
         publicId: req.imageInfo.publicId
-      } : { url: null, publicId: null }
+      } : { url: null, publicId: null },
+      addons
     };
 
     // Add to restaurant menu
@@ -935,7 +951,8 @@ router.post('/:vendorId/menu', verifyToken, getUser, requireVendor, uploadImage,
           image: addedItem.image,
           isVeg: addedItem.isVeg,
           isAvailable: addedItem.isAvailable,
-          preparationTime: addedItem.preparationTime
+          preparationTime: addedItem.preparationTime,
+          addons: addedItem.addons
         }
       }
     });
@@ -1027,6 +1044,15 @@ router.put('/:vendorId/menu/:itemId', verifyToken, getUser, requireVendor, uploa
     if (updateData.isVeg !== undefined) menuItem.isVeg = updateData.isVeg === 'true' || updateData.isVeg === true;
     if (updateData.isAvailable !== undefined) menuItem.isAvailable = updateData.isAvailable === 'true' || updateData.isAvailable === true;
     if (updateData.preparationTime) menuItem.preparationTime = parseInt(updateData.preparationTime);
+    
+    if (updateData.addons) {
+      try {
+        const parsedAddons = typeof updateData.addons === 'string' ? JSON.parse(updateData.addons) : updateData.addons;
+        menuItem.addons = parsedAddons;
+      } catch (e) {
+        console.warn('Could not parse addons JSON during update');
+      }
+    }
 
     // Update image if new one is uploaded
     if (req.imageInfo) {
@@ -1051,7 +1077,8 @@ router.put('/:vendorId/menu/:itemId', verifyToken, getUser, requireVendor, uploa
           image: menuItem.image,
           isVeg: menuItem.isVeg,
           isAvailable: menuItem.isAvailable,
-          preparationTime: menuItem.preparationTime
+          preparationTime: menuItem.preparationTime,
+          addons: menuItem.addons
         }
       }
     });

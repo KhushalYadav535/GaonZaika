@@ -10,15 +10,25 @@ const bannerSchema = new mongoose.Schema({
     type: String,
     required: true
   },
-  targetLink: {
+  platform: {
     type: String,
-    default: ''
+    enum: ['food', 'grocery'],
+    default: 'food'
+  },
+  linkTo: {
+    type: String,
+    enum: ['none', 'restaurant', 'grocery_category', 'grocery_item'],
+    default: 'none'
+  },
+  linkId: {
+    type: mongoose.Schema.Types.ObjectId,
+    default: null
   },
   isActive: {
     type: Boolean,
     default: true
   },
-  priority: {
+  sortOrder: {
     type: Number,
     default: 0
   }

@@ -3,8 +3,12 @@ const mongoose = require('mongoose');
 const orderItemSchema = new mongoose.Schema({
   menuItemId: {
     type: mongoose.Schema.Types.ObjectId,
-    ref: 'Restaurant.menu',
     required: true
+  },
+  itemModel: {
+    type: String,
+    enum: ['Restaurant.menu', 'GroceryItem'],
+    default: 'Restaurant.menu'
   },
   name: {
     type: String,
@@ -22,7 +26,11 @@ const orderItemSchema = new mongoose.Schema({
   totalPrice: {
     type: Number,
     required: true
-  }
+  },
+  addons: [{
+    name: { type: String, required: true },
+    price: { type: Number, required: true }
+  }]
 }, { _id: false });
 
 const orderSchema = new mongoose.Schema({
@@ -36,7 +44,17 @@ const orderSchema = new mongoose.Schema({
   restaurantId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Restaurant',
-    required: true
+    required: function() { return this.orderType === 'food'; }
+  },
+  vendorId: { // For Gaon Mart
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Vendor',
+    default: null
+  },
+  orderType: {
+    type: String,
+    enum: ['food', 'grocery'],
+    default: 'food'
   },
   customerInfo: {
     name: {

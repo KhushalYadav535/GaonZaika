@@ -55,8 +55,8 @@ router.get('/', async (req, res) => {
     }
     
     const restaurants = await Restaurant.find(query)
-      .select('name cuisine rating deliveryTime minOrder image isOpen totalRatings')
-      .sort({ rating: -1, totalRatings: -1 });
+      .select('name cuisine rating deliveryTime minOrder image isOpen totalRatings sortOrder')
+      .sort({ sortOrder: 1, rating: -1, totalRatings: -1 });
 
     // If not filtering by isOpen, update the isOpen status based on vendor's live status
     if (isOpen === undefined) {
@@ -131,7 +131,17 @@ router.get('/nearby', [
       limit = 50 
     } = req.query;
 
-    console.log('Parsed parameters:', { latitude, longitude, radius, search, cuisine, isOpen, limit });
+    const AppConfig = require('../models/AppConfig');
+    const config = await AppConfig.findOne({ configId: 'global_config' });
+    let finalRadius = parseFloat(req.query.radius) || 10;
+    if (config && config.deliveryRadius) {
+      // If customer requested a radius larger than global max, limit it
+      if (finalRadius > config.deliveryRadius) {
+        finalRadius = config.deliveryRadius;
+      }
+    }
+
+    console.log('Parsed parameters:', { latitude, longitude, finalRadius, search, cuisine, isOpen, limit });
 
     const filters = {};
     if (search) filters.search = search;
@@ -168,7 +178,7 @@ router.get('/nearby', [
     }
 
     // Convert radius from km to meters for MongoDB geospatial query
-    const maxDistance = parseFloat(radius) * 1000;
+    const maxDistance = finalRadius * 1000;
 
     console.log('Calling findNearbyWithFilters with:', { 
       longitude: parseFloat(longitude), 
@@ -183,9 +193,8 @@ router.get('/nearby', [
       maxDistance, 
       filters
     )
-    .select('name cuisine rating deliveryTime minOrder image isOpen isBusy totalRatings location address')
-    .limit(parseInt(limit))
-    .sort({ rating: -1, totalRatings: -1 });
+    .select('name cuisine rating deliveryTime minOrder image isOpen isBusy totalRatings location address sortOrder')
+    .limit(parseInt(limit));
 
     console.log('Found restaurants:', restaurants.length);
 
@@ -204,7 +213,7 @@ router.get('/nearby', [
       if (restaurant.isBusy) {
         estimatedDeliveryTime += 20; // Add 20 minutes if busy
       }
-      const deliveryFee = calculateDeliveryFee(distance, restaurant.deliveryFee);
+      const deliveryFee = calculateDeliveryFee(distance, restaurant.deliveryFee, config?.tieredDeliveryFees);
 
       // Determine if restaurant is open based on vendor live status
       let isOpen = restaurant.isOpen || false;
@@ -215,6 +224,7 @@ router.get('/nearby', [
       return {
         id: restaurant._id,
         name: restaurant.name,
+        sortOrder: restaurant.sortOrder || 0,
         cuisine: restaurant.cuisine,
         rating: restaurant.rating || 0,
         deliveryTime: `${restaurant.deliveryTime.min}-${restaurant.deliveryTime.max} min`,
@@ -231,8 +241,12 @@ router.get('/nearby', [
       };
     });
 
-    // Sort by distance first, then by rating
+    // Sort by sortOrder first, then distance, then rating
     restaurantsWithDistance.sort((a, b) => {
+      const orderA = a.sortOrder || 0;
+      const orderB = b.sortOrder || 0;
+      if (orderA !== orderB) return orderA - orderB;
+      
       if (a.distanceKm !== b.distanceKm) {
         return a.distanceKm - b.distanceKm;
       }

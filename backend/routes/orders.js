@@ -51,6 +51,25 @@ router.post('/', validateOrder, async (req, res) => {
       couponDiscount = 0
     } = req.body;
 
+    // --- ENFORCE GAON MART MAX QUANTITY ---
+    const GroceryItem = require('../models/GroceryItem');
+    for (const item of items) {
+      if (item.menuItemId) {
+        try {
+          const groceryItem = await GroceryItem.findById(item.menuItemId);
+          if (groceryItem && groceryItem.maxQuantityPerUser > 0) {
+            if (item.quantity > groceryItem.maxQuantityPerUser) {
+              return res.status(400).json({
+                success: false,
+                message: `You can only order up to ${groceryItem.maxQuantityPerUser} of ${groceryItem.name}`
+              });
+            }
+          }
+        } catch(e) {} // Not a grocery item, ignore
+      }
+    }
+    // ----------------------------------------
+
     // Fetch dynamic delivery fee from AppConfig
     const AppConfig = require('../models/AppConfig');
     let config = await AppConfig.findOne({ configId: 'global_config' });
@@ -82,11 +101,16 @@ router.post('/', validateOrder, async (req, res) => {
       await customerObj.save();
     }
     
+    // Check Rain Mode / Surge Pricing from backend config
+    let secureSurgeFee = 0;
+    if (config?.isRainModeActive) {
+      secureSurgeFee = config?.surgeFeeValue || 15; // default to 15 if not set
+    }
+    
     // Override the request's deliveryFee with our trusted dynamic fee
     // We also recalculate the totalAmount to be secure
     const secureDeliveryFee = dynamicDeliveryFee;
-    const secureTotalAmount = subtotal + secureDeliveryFee + surgeFee;
-
+    const secureTotalAmount = subtotal + secureDeliveryFee + secureSurgeFee - couponDiscount;
     // Verify restaurant exists and is open
     const restaurant = await Restaurant.findById(restaurantId);
     if (!restaurant) {
@@ -157,11 +181,12 @@ router.post('/', validateOrder, async (req, res) => {
         name: item.name,
         price: item.price,
         quantity: item.quantity,
-        totalPrice: item.price * item.quantity
+        totalPrice: item.price * item.quantity,
+        addons: item.addons || []
       })),
       subtotal,
       deliveryFee: secureDeliveryFee,
-      surgeFee,
+      surgeFee: secureSurgeFee,
       totalAmount: secureTotalAmount,
       usedZaikaCoins: appliedZaikaCoins,
       notes,

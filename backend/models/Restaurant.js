@@ -42,7 +42,12 @@ const menuItemSchema = new mongoose.Schema({
   preparationTime: {
     type: Number,
     default: 15 // in minutes
-  }
+  },
+  addons: [{
+    name: { type: String, required: true },
+    price: { type: Number, required: true },
+    isAvailable: { type: Boolean, default: true }
+  }]
 }, { timestamps: true });
 
 const restaurantSchema = new mongoose.Schema({
@@ -114,6 +119,10 @@ const restaurantSchema = new mongoose.Schema({
     type: Number,
     default: 20
   },
+  sortOrder: {
+    type: Number,
+    default: 0
+  },
   image: {
     type: String,
     default: null
@@ -129,6 +138,10 @@ const restaurantSchema = new mongoose.Schema({
   isActive: {
     type: Boolean,
     default: true
+  },
+  isRecommended: {
+    type: Boolean,
+    default: false
   },
   menu: [menuItemSchema],
   vendorId: {

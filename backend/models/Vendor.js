@@ -39,7 +39,7 @@ const vendorSchema = new mongoose.Schema({
   restaurantId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Restaurant',
-    required: true
+    required: false
   },
   isActive: {
     type: Boolean,
@@ -99,6 +99,11 @@ const vendorSchema = new mongoose.Schema({
     type: String,
     enum: ['pending', 'approved', 'rejected'],
     default: 'pending'
+  },
+  vendorType: {
+    type: String,
+    enum: ['food', 'gaon_mart'],
+    default: 'food'
   }
 }, {
   timestamps: true

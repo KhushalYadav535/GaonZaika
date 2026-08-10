@@ -3,6 +3,19 @@ const router = express.Router();
 const { body, validationResult } = require('express-validator');
 const authController = require('../controllers/authController');
 const { verifyToken } = require('../middleware/auth');
+const rateLimit = require('express-rate-limit');
+
+// Strict rate limiter for OTP endpoints
+const otpLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour window
+  max: 5, // start blocking after 5 requests
+  message: {
+    success: false,
+    message: 'Too many OTP requests from this IP, please try again after an hour'
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 
 // Validation middleware
 const validateRegistration = (role) => {
@@ -52,7 +65,7 @@ router.post('/customer/register', validateRegistration('customer'), authControll
 router.post('/customer/login', validateLogin, authController.loginCustomer);
 
 // Customer Phone-based OTP Routes
-router.post('/customer/send-login-otp', [
+router.post('/customer/send-login-otp', otpLimiter, [
   body('phone').notEmpty().withMessage('Phone number is required')
 ], authController.sendCustomerLoginOTP);
 
@@ -61,7 +74,7 @@ router.post('/customer/verify-login-otp', [
   body('otp').isLength({ min: 6, max: 6 }).withMessage('OTP must be 6 digits')
 ], authController.verifyCustomerLoginOTP);
 
-router.post('/customer/send-registration-otp', [
+router.post('/customer/send-registration-otp', otpLimiter, [
   body('name').notEmpty().withMessage('Name is required'),
   body('phone').notEmpty().withMessage('Phone number is required')
 ], authController.sendCustomerRegistrationOTP);
@@ -90,15 +103,15 @@ router.post('/pin-login', [
 ], authController.loginWithPIN);
 
 // Forgot/Reset Password (all roles except admin)
-router.post('/forgot-password', authController.forgotPassword);
+router.post('/forgot-password', otpLimiter, authController.forgotPassword);
 router.post('/reset-password', authController.resetPassword);
 
 // Email Verification (all roles except admin)
-router.post('/send-verification-otp', authController.sendVerificationOTP);
+router.post('/send-verification-otp', otpLimiter, authController.sendVerificationOTP);
 router.post('/verify-email-otp', authController.verifyEmailOTP);
 
 // Registration OTP APIs
-router.post('/send-registration-otp', authController.sendRegistrationOTP);
+router.post('/send-registration-otp', otpLimiter, authController.sendRegistrationOTP);
 router.post('/verify-registration-otp', [
   body('email').isEmail().withMessage('Valid email is required'),
   body('otp').isLength({ min: 6, max: 6 }).withMessage('OTP must be 6 digits')

@@ -35,6 +35,8 @@ const adminRoutes = require('./routes/admin');
 const pushNotificationRoutes = require('./routes/pushNotifications');
 const foodRoutes = require('./routes/foods');
 const configRoutes = require('./routes/config');
+const groceryRoutes = require('./routes/grocery');
+const bannerRoutes = require('./routes/banners');
 
 // Middleware
 app.use(helmet());
@@ -175,6 +177,8 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/push-notifications', pushNotificationRoutes);
 app.use('/api/foods', foodRoutes);
 app.use('/api/config', configRoutes);
+app.use('/api/grocery', groceryRoutes);
+app.use('/api/banners', bannerRoutes);
 
 // Error handling middleware
 app.use((err, req, res, next) => {

@@ -68,10 +68,21 @@ function calculateDeliveryTime(distanceKm, baseTime = 30) {
  * Calculate delivery fee based on distance
  * @param {number} distanceKm - Distance in kilometers
  * @param {number} baseFee - Base delivery fee
+ * @param {Array} tieredFees - Array of tiered fee objects { minDistance, maxDistance, fee }
  * @returns {number} Delivery fee
  */
-function calculateDeliveryFee(distanceKm, baseFee = 20) {
-  // Add ₹5 per kilometer after 3km
+function calculateDeliveryFee(distanceKm, baseFee = 20, tieredFees = null) {
+  if (tieredFees && tieredFees.length > 0) {
+    const sortedTiers = [...tieredFees].sort((a, b) => a.minDistance - b.minDistance);
+    for (const tier of sortedTiers) {
+      if (distanceKm >= tier.minDistance && distanceKm < tier.maxDistance) {
+        return tier.fee;
+      }
+    }
+    return sortedTiers[sortedTiers.length - 1].fee; // Fallback to max tier
+  }
+  
+  // Default behavior
   const extraFee = Math.max(0, distanceKm - 3) * 5;
   return Math.round(baseFee + extraFee);
 }

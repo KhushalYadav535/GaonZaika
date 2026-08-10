@@ -40,7 +40,16 @@ const appConfigSchema = new mongoose.Schema({
   isMaintenanceMode: {
     type: Boolean,
     default: false
-  }
+  },
+  deliveryRadius: {
+    type: Number,
+    default: 10 // km
+  },
+  tieredDeliveryFees: [{
+    minDistance: Number, // km
+    maxDistance: Number, // km
+    fee: Number // INR
+  }]
 }, {
   timestamps: true
 });

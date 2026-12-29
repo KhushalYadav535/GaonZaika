@@ -1,0 +1,14 @@
+node_modules/
+.expo/
+frontend/.expo/
+backend/node_modules/
+frontend/node_modules/
+*.log
+.env
+.env.*
+!.env.example
+dist/
+build/
+coverage/
+.DS_Store
+Thumbs.db

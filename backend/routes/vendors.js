@@ -15,14 +15,14 @@ const { deleteImage } = require('../config/cloudinary');
 router.patch('/:id/toggle-live', verifyToken, getUser, requireVendor, async (req, res) => {
   try {
     const vendor = await Vendor.findById(req.params.id);
-    
+
     if (!vendor) {
       return res.status(404).json({
         success: false,
         message: 'Vendor not found'
       });
     }
-    
+
     // Check if vendor is authorized to toggle this status
     if (vendor._id.toString() !== req.user.id) {
       return res.status(403).json({
@@ -30,9 +30,9 @@ router.patch('/:id/toggle-live', verifyToken, getUser, requireVendor, async (req
         message: 'Not authorized to toggle this vendor status'
       });
     }
-    
+
     await vendor.toggleLiveStatus();
-    
+
     res.json({
       success: true,
       message: vendor.isLive ? 'Vendor is now live!' : 'Vendor is now offline',
@@ -44,7 +44,7 @@ router.patch('/:id/toggle-live', verifyToken, getUser, requireVendor, async (req
         }
       }
     });
-    
+
   } catch (error) {
     console.error('Error toggling vendor live status:', error);
     res.status(500).json({
@@ -58,23 +58,23 @@ router.patch('/:id/toggle-live', verifyToken, getUser, requireVendor, async (req
 router.patch('/:id/go-live', verifyToken, getUser, requireVendor, async (req, res) => {
   try {
     const vendor = await Vendor.findById(req.params.id);
-    
+
     if (!vendor) {
       return res.status(404).json({
         success: false,
         message: 'Vendor not found'
       });
     }
-    
+
     if (vendor._id.toString() !== req.user.id) {
       return res.status(403).json({
         success: false,
         message: 'Not authorized'
       });
     }
-    
+
     await vendor.goLive();
-    
+
     res.json({
       success: true,
       message: 'Vendor is now live! Restaurant is open for orders.',
@@ -86,7 +86,7 @@ router.patch('/:id/go-live', verifyToken, getUser, requireVendor, async (req, re
         }
       }
     });
-    
+
   } catch (error) {
     console.error('Error going live:', error);
     res.status(500).json({
@@ -100,23 +100,23 @@ router.patch('/:id/go-live', verifyToken, getUser, requireVendor, async (req, re
 router.patch('/:id/go-offline', verifyToken, getUser, requireVendor, async (req, res) => {
   try {
     const vendor = await Vendor.findById(req.params.id);
-    
+
     if (!vendor) {
       return res.status(404).json({
         success: false,
         message: 'Vendor not found'
       });
     }
-    
+
     if (vendor._id.toString() !== req.user.id) {
       return res.status(403).json({
         success: false,
         message: 'Not authorized'
       });
     }
-    
+
     await vendor.goOffline();
-    
+
     res.json({
       success: true,
       message: 'Vendor is now offline. Restaurant is closed for orders.',
@@ -128,7 +128,7 @@ router.patch('/:id/go-offline', verifyToken, getUser, requireVendor, async (req,
         }
       }
     });
-    
+
   } catch (error) {
     console.error('Error going offline:', error);
     res.status(500).json({
@@ -142,21 +142,21 @@ router.patch('/:id/go-offline', verifyToken, getUser, requireVendor, async (req,
 router.get('/:id/live-status', verifyToken, getUser, requireVendor, async (req, res) => {
   try {
     const vendor = await Vendor.findById(req.params.id).populate('restaurantId');
-    
+
     if (!vendor) {
       return res.status(404).json({
         success: false,
         message: 'Vendor not found'
       });
     }
-    
+
     if (vendor._id.toString() !== req.user.id) {
       return res.status(403).json({
         success: false,
         message: 'Not authorized'
       });
     }
-    
+
     res.json({
       success: true,
       data: {
@@ -169,7 +169,7 @@ router.get('/:id/live-status', verifyToken, getUser, requireVendor, async (req, 
         }
       }
     });
-    
+
   } catch (error) {
     console.error('Error getting vendor live status:', error);
     res.status(500).json({
@@ -207,14 +207,14 @@ router.patch('/:id/toggle-busy', verifyToken, getUser, requireVendor, async (req
 router.post('/:id/restaurant-image', verifyToken, getUser, requireVendor, uploadImage, async (req, res) => {
   try {
     const vendor = await Vendor.findById(req.params.id).populate('restaurantId');
-    
+
     if (!vendor) {
       return res.status(404).json({
         success: false,
         message: 'Vendor not found'
       });
     }
-    
+
     if (vendor._id.toString() !== req.user.id) {
       return res.status(403).json({
         success: false,
@@ -261,7 +261,7 @@ router.post('/:id/restaurant-image', verifyToken, getUser, requireVendor, upload
         }
       }
     });
-    
+
   } catch (error) {
     console.error('Error uploading restaurant image:', error);
     res.status(500).json({
@@ -275,14 +275,14 @@ router.post('/:id/restaurant-image', verifyToken, getUser, requireVendor, upload
 router.delete('/:id/restaurant-image', verifyToken, getUser, requireVendor, async (req, res) => {
   try {
     const vendor = await Vendor.findById(req.params.id).populate('restaurantId');
-    
+
     if (!vendor) {
       return res.status(404).json({
         success: false,
         message: 'Vendor not found'
       });
     }
-    
+
     if (vendor._id.toString() !== req.user.id) {
       return res.status(403).json({
         success: false,
@@ -321,7 +321,7 @@ router.delete('/:id/restaurant-image', verifyToken, getUser, requireVendor, asyn
         }
       }
     });
-    
+
   } catch (error) {
     console.error('Error deleting restaurant image:', error);
     res.status(500).json({
@@ -346,30 +346,30 @@ router.post('/login', [
     }
 
     const { pin } = req.body;
-    
+
     // For demo purposes, use static PIN
     const validPIN = process.env.VENDOR_PIN || '1234';
-    
+
     if (pin !== validPIN) {
       return res.status(401).json({
         success: false,
         message: 'Invalid PIN'
       });
     }
-    
+
     // Find vendor by PIN (in production, use hashed PIN)
     const vendor = await Vendor.findOne({ pin: pin }).populate('restaurantId');
-    
+
     if (!vendor || !vendor.isActive) {
       return res.status(401).json({
         success: false,
         message: 'Vendor not found or inactive'
       });
     }
-    
+
     // Update last login
     await vendor.updateLastLogin();
-    
+
     res.json({
       success: true,
       message: 'Login successful',
@@ -381,7 +381,7 @@ router.post('/login', [
         restaurant: vendor.restaurantId
       }
     });
-    
+
   } catch (error) {
     console.error('Error in vendor login:', error);
     res.status(500).json({
@@ -391,25 +391,28 @@ router.post('/login', [
   }
 });
 
-// Get vendor profile
-router.get('/:id/profile', async (req, res) => {
+// Get vendor profile (owner only)
+router.get('/:id/profile', verifyToken, getUser, requireVendor, async (req, res) => {
   try {
+    if (req.params.id !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized' });
+    }
     const vendor = await Vendor.findById(req.params.id)
       .populate('restaurantId')
       .select('-pin');
-    
+
     if (!vendor) {
       return res.status(404).json({
         success: false,
         message: 'Vendor not found'
       });
     }
-    
+
     res.json({
       success: true,
       data: vendor
     });
-    
+
   } catch (error) {
     console.error('Error fetching vendor profile:', error);
     res.status(500).json({
@@ -419,11 +422,14 @@ router.get('/:id/profile', async (req, res) => {
   }
 });
 
-// Get vendor orders
-router.get('/:id/orders', async (req, res) => {
+// Get vendor orders (owner only)
+router.get('/:id/orders', verifyToken, getUser, requireVendor, async (req, res) => {
   try {
+    if (req.params.id !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized' });
+    }
     const { status, limit = 20, page = 1 } = req.query;
-    
+
     // Check vendor type
     const vendor = await Vendor.findById(req.params.id);
     if (!vendor) return res.status(404).json({ success: false, message: 'Vendor not found' });
@@ -436,7 +442,7 @@ router.get('/:id/orders', async (req, res) => {
       // Get restaurant IDs for this vendor
       const restaurants = await Restaurant.find({ vendorId: req.params.id }).select('_id');
       const restaurantIds = restaurants.map(r => r._id);
-      
+
       if (restaurantIds.length === 0) {
         return res.json({
           success: true,
@@ -451,22 +457,22 @@ router.get('/:id/orders', async (req, res) => {
       }
       query.restaurantId = { $in: restaurantIds };
     }
-    
+
     if (status) {
       query.status = status;
     }
-    
+
     const skip = (parseInt(page) - 1) * parseInt(limit);
-    
+
     const orders = await Order.find(query)
       .populate('restaurantId', 'name cuisine')
       .populate('deliveryPersonId', 'name phone')
       .sort({ createdAt: -1 })
       .limit(parseInt(limit))
       .skip(skip);
-    
+
     const total = await Order.countDocuments(query);
-    
+
     res.json({
       success: true,
       data: orders,
@@ -477,7 +483,7 @@ router.get('/:id/orders', async (req, res) => {
         pages: Math.ceil(total / parseInt(limit))
       }
     });
-    
+
   } catch (error) {
     console.error('Error fetching vendor orders:', error);
     res.status(500).json({
@@ -487,15 +493,18 @@ router.get('/:id/orders', async (req, res) => {
   }
 });
 
-// Get vendor dashboard stats
-router.get('/:id/dashboard', async (req, res) => {
+// Get vendor dashboard stats (owner only)
+router.get('/:id/dashboard', verifyToken, getUser, requireVendor, async (req, res) => {
   try {
+    if (req.params.id !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized' });
+    }
     const vendorId = req.params.id;
-    
+
     // Get restaurant IDs for this vendor
     const restaurants = await Restaurant.find({ vendorId }).select('_id');
     const restaurantIds = restaurants.map(r => r._id);
-    
+
     if (restaurantIds.length === 0) {
       return res.json({
         success: true,
@@ -512,70 +521,70 @@ router.get('/:id/dashboard', async (req, res) => {
         }
       });
     }
-    
+
     // Get orders for this vendor
-    const allOrders = await Order.find({ 
+    const allOrders = await Order.find({
       restaurantId: { $in: restaurantIds },
-      isActive: true 
+      isActive: true
     });
-    
+
     // Only count non-cancelled orders for revenue stats
     const orders = allOrders.filter(o => o.status !== 'Cancelled');
-    
+
     // Calculate stats
     const totalOrders = orders.length;
-    const pendingOrders = orders.filter(order => 
+    const pendingOrders = orders.filter(order =>
       ['Order Placed', 'Accepted', 'Preparing'].includes(order.status)
     ).length;
-    const completedOrders = orders.filter(order => 
+    const completedOrders = orders.filter(order =>
       order.status === 'Delivered'
     ).length;
-    
+
     const totalRevenue = orders.reduce((sum, order) => sum + order.totalAmount, 0);
-    
+
     // Today's revenue
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const todayRevenue = orders
       .filter(order => order.createdAt >= today)
       .reduce((sum, order) => sum + order.totalAmount, 0);
-    
+
     // This week's revenue
     const weekAgo = new Date();
     weekAgo.setDate(weekAgo.getDate() - 7);
     const thisWeekRevenue = orders
       .filter(order => order.createdAt >= weekAgo)
       .reduce((sum, order) => sum + order.totalAmount, 0);
-    
+
     // This month's revenue
     const monthAgo = new Date();
     monthAgo.setMonth(monthAgo.getMonth() - 1);
     const thisMonthRevenue = orders
       .filter(order => order.createdAt >= monthAgo)
       .reduce((sum, order) => sum + order.totalAmount, 0);
-      
+
     // Weekly Revenue Trend (Last 7 days)
     const weeklyRevenue = Array(7).fill(0);
     const weeklyLabels = [];
     const todayDate = new Date();
-    
+
     for (let i = 6; i >= 0; i--) {
       const d = new Date(todayDate);
       d.setDate(d.getDate() - i);
       weeklyLabels.push(d.toLocaleDateString('en-US', { weekday: 'short' }));
-      
+
       const dayStart = new Date(d);
       dayStart.setHours(0, 0, 0, 0);
       const dayEnd = new Date(d);
       dayEnd.setHours(23, 59, 59, 999);
-      
+
       const dayRevenue = orders
         .filter(order => order.createdAt >= dayStart && order.createdAt <= dayEnd && order.status === 'Delivered')
         .reduce((sum, order) => sum + order.totalAmount, 0);
-        
-      weeklyRevenue[6-i] = dayRevenue;
+
+      weeklyRevenue[6 - i] = dayRevenue;
     }
-    
+
     // Get popular items
     const itemCounts = {};
     orders.filter(o => o.status === 'Delivered').forEach(order => {
@@ -583,17 +592,17 @@ router.get('/:id/dashboard', async (req, res) => {
         itemCounts[item.name] = (itemCounts[item.name] || 0) + item.quantity;
       });
     });
-    
+
     const popularItems = Object.keys(itemCounts)
       .map(name => ({ name, count: itemCounts[name] }))
       .sort((a, b) => b.count - a.count)
       .slice(0, 5);
-    
+
     // Get restaurant ratings
     const restaurant = await Restaurant.findOne({ vendorId });
     const averageRating = restaurant ? restaurant.rating : 0;
     const totalRatings = restaurant ? restaurant.totalRatings : 0;
-    
+
     res.json({
       success: true,
       data: {
@@ -611,7 +620,7 @@ router.get('/:id/dashboard', async (req, res) => {
         popularItems
       }
     });
-    
+
   } catch (error) {
     console.error('Error fetching vendor dashboard:', error);
     res.status(500).json({
@@ -621,14 +630,20 @@ router.get('/:id/dashboard', async (req, res) => {
   }
 });
 
-// Update vendor profile
+// Update vendor profile (owner only)
 router.put('/:id/profile', [
+  verifyToken,
+  getUser,
+  requireVendor,
   body('name').optional().isString().trim(),
   body('email').optional().isEmail(),
   body('phone').optional().isMobilePhone('en-IN'),
   body('address').optional().isObject()
 ], async (req, res) => {
   try {
+    if (req.params.id !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized' });
+    }
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({
@@ -639,24 +654,24 @@ router.put('/:id/profile', [
     }
 
     const vendor = await Vendor.findById(req.params.id);
-    
+
     if (!vendor) {
       return res.status(404).json({
         success: false,
         message: 'Vendor not found'
       });
     }
-    
+
     // Update fields
     const { name, email, phone, address } = req.body;
-    
+
     if (name) vendor.name = name;
     if (email) vendor.email = email;
     if (phone) vendor.phone = phone;
     if (address) vendor.address = { ...vendor.address, ...address };
-    
+
     await vendor.save();
-    
+
     res.json({
       success: true,
       message: 'Profile updated successfully',
@@ -668,7 +683,7 @@ router.put('/:id/profile', [
         address: vendor.address
       }
     });
-    
+
   } catch (error) {
     console.error('Error updating vendor profile:', error);
     res.status(500).json({
@@ -678,18 +693,21 @@ router.put('/:id/profile', [
   }
 });
 
-// Get vendor restaurant menu
-router.get('/:id/menu', async (req, res) => {
+// Get vendor restaurant menu (owner only)
+router.get('/:id/menu', verifyToken, getUser, requireVendor, async (req, res) => {
   try {
+    if (req.params.id !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized' });
+    }
     const restaurant = await Restaurant.findOne({ vendorId: req.params.id });
-    
+
     if (!restaurant) {
       return res.status(404).json({
         success: false,
         message: 'Restaurant not found'
       });
     }
-    
+
     res.json({
       success: true,
       data: {
@@ -698,7 +716,7 @@ router.get('/:id/menu', async (req, res) => {
         menu: restaurant.menu
       }
     });
-    
+
   } catch (error) {
     console.error('Error fetching vendor menu:', error);
     res.status(500).json({
@@ -712,8 +730,11 @@ router.get('/:id/menu', async (req, res) => {
 
 
 
-// Update restaurant location
+// Update restaurant location (owner only)
 router.put('/:id/restaurant/location', [
+  verifyToken,
+  getUser,
+  requireVendor,
   body('latitude').isFloat({ min: -90, max: 90 }).withMessage('Valid latitude is required'),
   body('longitude').isFloat({ min: -180, max: 180 }).withMessage('Valid longitude is required'),
   body('address').optional().isString().withMessage('Address must be a string'),
@@ -723,6 +744,9 @@ router.put('/:id/restaurant/location', [
   body('pincode').optional().isString().withMessage('Pincode must be a string')
 ], async (req, res) => {
   try {
+    if (req.params.id !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized' });
+    }
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({
@@ -796,9 +820,12 @@ router.put('/:id/restaurant/location', [
   }
 });
 
-// Get restaurant location
-router.get('/:id/restaurant/location', async (req, res) => {
+// Get restaurant location (owner only)
+router.get('/:id/restaurant/location', verifyToken, getUser, requireVendor, async (req, res) => {
   try {
+    if (req.params.id !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized' });
+    }
     const vendorId = req.params.id;
 
     // Find vendor and their restaurant
@@ -854,24 +881,24 @@ router.post('/:vendorId/menu', verifyToken, getUser, requireVendor, uploadImage,
 
     // Manual validation for multipart/form-data
     const validationErrors = [];
-    
+
     if (!req.body.name || !req.body.name.trim()) {
       validationErrors.push({ field: 'name', message: 'Item name is required' });
     }
-    
+
     if (!req.body.description || !req.body.description.trim()) {
       validationErrors.push({ field: 'description', message: 'Description is required' });
     }
-    
+
     if (!req.body.price || isNaN(parseFloat(req.body.price)) || parseFloat(req.body.price) <= 0) {
       validationErrors.push({ field: 'price', message: 'Valid price is required' });
     }
-    
+
     const validCategories = ['Starters', 'Main Course', 'Desserts', 'Beverages', 'Breads'];
     if (!req.body.category || !validCategories.includes(req.body.category)) {
       validationErrors.push({ field: 'category', message: 'Valid category is required' });
     }
-    
+
     if (validationErrors.length > 0) {
       return res.status(400).json({
         success: false,
@@ -889,7 +916,7 @@ router.post('/:vendorId/menu', verifyToken, getUser, requireVendor, uploadImage,
     const isVeg = req.body.isVeg === 'true' || req.body.isVeg === true;
     const isAvailable = req.body.isAvailable === 'true' || req.body.isAvailable === true;
     const preparationTime = req.body.preparationTime ? parseInt(req.body.preparationTime) : 15;
-    
+
     let addons = [];
     if (req.body.addons) {
       try {
@@ -971,24 +998,24 @@ router.put('/:vendorId/menu/:itemId', verifyToken, getUser, requireVendor, uploa
   try {
     // Manual validation for multipart/form-data (optional fields for update)
     const validationErrors = [];
-    
+
     if (req.body.name !== undefined && (!req.body.name || !req.body.name.trim())) {
       validationErrors.push({ field: 'name', message: 'Item name cannot be empty' });
     }
-    
+
     if (req.body.description !== undefined && (!req.body.description || !req.body.description.trim())) {
       validationErrors.push({ field: 'description', message: 'Description cannot be empty' });
     }
-    
+
     if (req.body.price !== undefined && (isNaN(parseFloat(req.body.price)) || parseFloat(req.body.price) <= 0)) {
       validationErrors.push({ field: 'price', message: 'Valid price is required' });
     }
-    
+
     const validCategories = ['Starters', 'Main Course', 'Desserts', 'Beverages', 'Breads'];
     if (req.body.category !== undefined && (!req.body.category || !validCategories.includes(req.body.category))) {
       validationErrors.push({ field: 'category', message: 'Valid category is required' });
     }
-    
+
     if (validationErrors.length > 0) {
       return res.status(400).json({
         success: false,
@@ -1044,7 +1071,7 @@ router.put('/:vendorId/menu/:itemId', verifyToken, getUser, requireVendor, uploa
     if (updateData.isVeg !== undefined) menuItem.isVeg = updateData.isVeg === 'true' || updateData.isVeg === true;
     if (updateData.isAvailable !== undefined) menuItem.isAvailable = updateData.isAvailable === 'true' || updateData.isAvailable === true;
     if (updateData.preparationTime) menuItem.preparationTime = parseInt(updateData.preparationTime);
-    
+
     if (updateData.addons) {
       try {
         const parsedAddons = typeof updateData.addons === 'string' ? JSON.parse(updateData.addons) : updateData.addons;
@@ -1151,60 +1178,14 @@ router.delete('/:vendorId/menu/:itemId', verifyToken, getUser, requireVendor, as
   }
 });
 
-// Get vendor menu
-router.get('/:id/menu', async (req, res) => {
-  try {
-    const vendorId = req.params.id;
-
-    // Find vendor and their restaurant
-    const vendor = await Vendor.findById(vendorId);
-    if (!vendor) {
-      return res.status(404).json({
-        success: false,
-        message: 'Vendor not found'
-      });
-    }
-
-    const restaurant = await Restaurant.findById(vendor.restaurantId);
-    if (!restaurant) {
-      return res.status(404).json({
-        success: false,
-        message: 'Restaurant not found'
-      });
-    }
-
-    res.json({
-      success: true,
-      data: {
-        menu: restaurant.menu.map(item => ({
-          id: item._id,
-          name: item.name,
-          description: item.description,
-          price: item.price,
-          category: item.category,
-          image: item.image,
-          isVeg: item.isVeg,
-          isAvailable: item.isAvailable,
-          preparationTime: item.preparationTime
-        }))
-      }
-    });
-
-  } catch (error) {
-    console.error('Error fetching vendor menu:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to fetch menu'
-    });
-  }
-});
+// Duplicate GET /:id/menu removed (handled above with ownership check)
 
 // Get vendor offers
 router.get('/:id/offers', verifyToken, getUser, requireVendor, async (req, res) => {
   try {
     const vendor = await Vendor.findById(req.params.id);
     if (!vendor || vendor._id.toString() !== req.user.id) return res.status(403).json({ success: false, message: 'Not authorized' });
-    
+
     const offers = await Offer.find({ restaurantId: vendor.restaurantId }).sort({ createdAt: -1 });
     res.json({ success: true, data: offers });
   } catch (error) {
@@ -1217,7 +1198,7 @@ router.post('/:id/offers', verifyToken, getUser, requireVendor, async (req, res)
   try {
     const vendor = await Vendor.findById(req.params.id);
     if (!vendor || vendor._id.toString() !== req.user.id) return res.status(403).json({ success: false, message: 'Not authorized' });
-    
+
     const offerData = { ...req.body, restaurantId: vendor.restaurantId };
     const offer = await Offer.create(offerData);
     res.json({ success: true, message: 'Offer created', data: offer });
@@ -1231,7 +1212,7 @@ router.put('/:id/offers/:offerId', verifyToken, getUser, requireVendor, async (r
   try {
     const vendor = await Vendor.findById(req.params.id);
     if (!vendor || vendor._id.toString() !== req.user.id) return res.status(403).json({ success: false, message: 'Not authorized' });
-    
+
     const offer = await Offer.findOneAndUpdate(
       { _id: req.params.offerId, restaurantId: vendor.restaurantId },
       req.body,
@@ -1249,7 +1230,7 @@ router.delete('/:id/offers/:offerId', verifyToken, getUser, requireVendor, async
   try {
     const vendor = await Vendor.findById(req.params.id);
     if (!vendor || vendor._id.toString() !== req.user.id) return res.status(403).json({ success: false, message: 'Not authorized' });
-    
+
     const offer = await Offer.findOneAndDelete({ _id: req.params.offerId, restaurantId: vendor.restaurantId });
     if (!offer) return res.status(404).json({ success: false, message: 'Offer not found' });
     res.json({ success: true, message: 'Offer deleted' });
@@ -1263,7 +1244,7 @@ router.get('/:id/coupons', verifyToken, getUser, requireVendor, async (req, res)
   try {
     const vendor = await Vendor.findById(req.params.id);
     if (!vendor || vendor._id.toString() !== req.user.id) return res.status(403).json({ success: false, message: 'Not authorized' });
-    
+
     const coupons = await Coupon.find({ applicableRestaurants: vendor.restaurantId }).sort({ createdAt: -1 });
     res.json({ success: true, data: coupons });
   } catch (error) {
@@ -1276,7 +1257,7 @@ router.post('/:id/coupons', verifyToken, getUser, requireVendor, async (req, res
   try {
     const vendor = await Vendor.findById(req.params.id);
     if (!vendor || vendor._id.toString() !== req.user.id) return res.status(403).json({ success: false, message: 'Not authorized' });
-    
+
     const couponData = { ...req.body, applicableRestaurants: [vendor.restaurantId] };
     const coupon = await Coupon.create(couponData);
     res.json({ success: true, message: 'Coupon created', data: coupon });
@@ -1290,7 +1271,7 @@ router.put('/:id/coupons/:couponId', verifyToken, getUser, requireVendor, async 
   try {
     const vendor = await Vendor.findById(req.params.id);
     if (!vendor || vendor._id.toString() !== req.user.id) return res.status(403).json({ success: false, message: 'Not authorized' });
-    
+
     const coupon = await Coupon.findOneAndUpdate(
       { _id: req.params.couponId, applicableRestaurants: vendor.restaurantId },
       req.body,
@@ -1308,7 +1289,7 @@ router.delete('/:id/coupons/:couponId', verifyToken, getUser, requireVendor, asy
   try {
     const vendor = await Vendor.findById(req.params.id);
     if (!vendor || vendor._id.toString() !== req.user.id) return res.status(403).json({ success: false, message: 'Not authorized' });
-    
+
     const coupon = await Coupon.findOneAndDelete({ _id: req.params.couponId, applicableRestaurants: vendor.restaurantId });
     if (!coupon) return res.status(404).json({ success: false, message: 'Coupon not found' });
     res.json({ success: true, message: 'Coupon deleted' });

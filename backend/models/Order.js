@@ -51,6 +51,11 @@ const orderSchema = new mongoose.Schema({
     ref: 'Vendor',
     default: null
   },
+  zoneId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Zone',
+    default: null
+  },
   orderType: {
     type: String,
     enum: ['food', 'grocery'],

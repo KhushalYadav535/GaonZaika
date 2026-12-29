@@ -2,12 +2,12 @@ const axios = require('axios');
 require('dotenv').config();
 const { formatIndianPhone } = require('./phoneUtils');
 
-// ─── apitxt.com Credentials ───────────────────────────────────────────────────
-const APITXT_AUTH_KEY = process.env.APITXT_AUTH_KEY || '5sM9Kkva6cBecF9Z1tNyyrl_OdfjE3vGtrJTudjZsy0';
+// ─── apitxt.com Credentials (must be provided via .env) ────────────────────────
+const APITXT_AUTH_KEY = process.env.APITXT_AUTH_KEY || '';
 const APITXT_BASE_URL = 'https://apitxt.com/api/sendOTP';
 
 // Optional overrides from .env
-const APITXT_CHANNEL     = (process.env.APITXT_CHANNEL || 'sms').toLowerCase(); // 'sms' | 'whatsapp' | 'voice'
+const APITXT_CHANNEL = (process.env.APITXT_CHANNEL || 'sms').toLowerCase(); // 'sms' | 'whatsapp' | 'voice'
 const APITXT_TEMPLATE_ID = process.env.APITXT_TEMPLATE_ID || null;              // numeric template_id (SMS only)
 
 // ─── ANTI-SPAM: Hard Global Counter (works regardless of middleware) ───────────
@@ -15,7 +15,7 @@ const APITXT_TEMPLATE_ID = process.env.APITXT_TEMPLATE_ID || null;              
 // Even if the attacker bypasses rate limiting or uses new IPs, this will block them.
 
 const GLOBAL_MAX_PER_MINUTE = 5; // Max 5 SMS globally per minute
-const PHONE_MAX_PER_10MIN   = 3; // Max 3 OTPs per phone per 10 minutes
+const PHONE_MAX_PER_10MIN = 3; // Max 3 OTPs per phone per 10 minutes
 
 let globalSmsLog = [];     // Array of timestamps
 const phoneSmsLog = {};    // { phone: [timestamp, ...] }

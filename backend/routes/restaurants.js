@@ -235,7 +235,7 @@ router.get('/nearby', [
         isOpen: isOpen,
         isBusy: restaurant.isBusy || false,
         distance: formatDistance(distance),
-        distanceKm: distance,
+        distanceKm: Math.round(distance * 100) / 100,
         address: restaurant.address.fullAddress || restaurant.address.street,
         totalRatings: restaurant.totalRatings || 0
       };

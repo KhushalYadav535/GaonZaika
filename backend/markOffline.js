@@ -1,10 +1,12 @@
 const mongoose = require('mongoose');
 require('dotenv').config({ path: './.env' });
+const MONGODB_URI = process.env.MONGODB_URI;
+if (!MONGODB_URI) { console.error('MONGODB_URI environment variable is required'); process.exit(1); }
 const DeliveryPerson = require('./models/DeliveryPerson');
 
 async function markOffline() {
   try {
-    await mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/gaonzaika');
+    await mongoose.connect(MONGODB_URI);
     console.log('Connected to DB');
 
     // Update all delivery persons to offline except Hemant

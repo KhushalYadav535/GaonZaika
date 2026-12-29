@@ -1,5 +1,7 @@
 const mongoose = require('mongoose');
 require('dotenv').config();
+const MONGODB_URI = process.env.MONGODB_URI;
+if (!MONGODB_URI) { console.error('MONGODB_URI environment variable is required'); process.exit(1); }
 const Customer = require('./models/Customer');
 const Vendor = require('./models/Vendor');
 const DeliveryPerson = require('./models/DeliveryPerson');
@@ -7,7 +9,7 @@ const pushNotificationService = require('./services/pushNotificationService');
 
 async function sendTestBroadcast() {
   try {
-    await mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/gaonzaika');
+    await mongoose.connect(MONGODB_URI);
     console.log('Connected to DB');
 
     const title = 'Welcome to Gaon Zaika! 🎉';

@@ -1,8 +1,11 @@
+require('dotenv').config();
+const MONGODB_URI = process.env.MONGODB_URI;
+if (!MONGODB_URI) { console.error('MONGODB_URI environment variable is required'); process.exit(1); }
 const mongoose = require('mongoose');
 const axios = require('axios');
 
 async function testPush() {
-  await mongoose.connect('mongodb+srv://user1:khushal123@cluster0.zoxm4.mongodb.net/gaon-zaika?retryWrites=true&w=majority&appName=Cluster0');
+  await mongoose.connect(MONGODB_URI);
   
   const Customer = mongoose.model('Customer', new mongoose.Schema({ pushToken: String }, { strict: false }));
   const Vendor = mongoose.model('Vendor', new mongoose.Schema({ pushToken: String }, { strict: false }));

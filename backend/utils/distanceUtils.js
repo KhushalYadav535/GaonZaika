@@ -93,13 +93,10 @@ function calculateDeliveryFee(distanceKm, baseFee = 20, tieredFees = null) {
  * @returns {string} Formatted distance string
  */
 function formatDistance(distanceKm) {
-  if (distanceKm < 1) {
-    return `${Math.round(distanceKm * 1000)}m`;
-  } else if (distanceKm < 10) {
-    return `${distanceKm.toFixed(1)}km`;
-  } else {
-    return `${Math.round(distanceKm)}km`;
+  if (distanceKm === undefined || distanceKm === null || isNaN(distanceKm)) {
+    return '1.00 km';
   }
+  return `${Number(distanceKm).toFixed(2)} km`;
 }
 
 /**

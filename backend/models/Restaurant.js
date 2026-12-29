@@ -149,6 +149,11 @@ const restaurantSchema = new mongoose.Schema({
     ref: 'Vendor',
     required: true
   },
+  zoneId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Zone',
+    default: null
+  },
   operatingHours: {
     monday: { open: String, close: String },
     tuesday: { open: String, close: String },
@@ -166,6 +171,7 @@ const restaurantSchema = new mongoose.Schema({
 restaurantSchema.index({ name: 'text', cuisine: 'text' });
 restaurantSchema.index({ isOpen: 1, isActive: 1 });
 restaurantSchema.index({ vendorId: 1 });
+restaurantSchema.index({ zoneId: 1 });
 // Geospatial index for location-based queries
 restaurantSchema.index({ location: '2dsphere' });
 

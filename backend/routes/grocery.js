@@ -43,6 +43,26 @@ router.get('/items', async (req, res) => {
 // ADMIN ROUTES
 // ==========================================
 
+// Get all categories (including inactive, for admin panel)
+router.get('/admin/categories', verifyToken, getUser, requireAdmin, async (req, res) => {
+  try {
+    const categories = await GroceryCategory.find().sort({ sortOrder: 1, createdAt: -1 });
+    res.json({ success: true, data: categories });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Get all items (including inactive, for admin panel)
+router.get('/admin/items', verifyToken, getUser, requireAdmin, async (req, res) => {
+  try {
+    const items = await GroceryItem.find().populate('category', 'name').sort({ createdAt: -1 });
+    res.json({ success: true, data: items });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // Create category
 router.post('/admin/categories', verifyToken, getUser, requireAdmin, uploadImage, async (req, res) => {
   try {
@@ -86,6 +106,7 @@ router.post('/admin/items', verifyToken, getUser, requireAdmin, uploadImage, asy
     const data = { ...req.body };
     if (req.imageInfo) data.image = req.imageInfo.url;
     if (data.dealEndTime === '') data.dealEndTime = null;
+    if (data.discountPrice === '' || data.discountPrice === '0') data.discountPrice = null;
     if (data.isBestSeller === 'true') data.isBestSeller = true;
     if (data.isBestSeller === 'false') data.isBestSeller = false;
     
@@ -103,6 +124,7 @@ router.put('/admin/items/:id', verifyToken, getUser, requireAdmin, uploadImage, 
     const data = { ...req.body };
     if (req.imageInfo) data.image = req.imageInfo.url;
     if (data.dealEndTime === '') data.dealEndTime = null;
+    if (data.discountPrice === '' || data.discountPrice === '0') data.discountPrice = null;
     if (data.isBestSeller === 'true') data.isBestSeller = true;
     if (data.isBestSeller === 'false') data.isBestSeller = false;
 

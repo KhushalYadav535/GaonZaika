@@ -8,6 +8,9 @@ const mongoose = require('mongoose');
  * Check database structure and available dishes
  */
 router.get('/debug', async (req, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(404).json({ success: false, message: 'Not found' });
+  }
   try {
     const restaurants = await Restaurant.find().select('name menu').limit(3);
     
@@ -39,55 +42,81 @@ router.get('/debug', async (req, res) => {
 
 /**
  * GET /api/foods/categories
- * Get all unique food categories from all restaurants
+ * Get all dynamic food categories with photos from all restaurants
  */
 router.get('/categories', async (req, res) => {
   try {
-    // Method 1: Try aggregation with proper error handling
-    let categoryList = [];
-    
-    try {
-      const categories = await Restaurant.aggregate([
-        {
-          $match: { menu: { $exists: true, $ne: [] } } // Only restaurants with menu items
-        },
-        {
-          $unwind: '$menu',
-        },
-        {
-          $group: {
-            _id: '$menu.category',
-          },
-        },
-        {
-          $sort: { _id: 1 },
-        },
-      ]);
+    const restaurants = await Restaurant.find().select('name cuisine menu isPureVeg').lean();
 
-      categoryList = categories.map(cat => cat._id).filter(Boolean);
-    } catch (aggError) {
-      console.warn('⚠️ Aggregation failed, trying alternative method:', aggError.message);
-      
-      // Fallback: Get categories by scanning restaurants directly
-      const restaurants = await Restaurant.find().select('menu').lean();
-      const categorySet = new Set();
-      
+    // Curated high-res images for known cuisines/dishes
+    const categoryPresets = [
+      { key: 'pizza', name: 'Pizza & Burger', filter: 'Pizza', image: 'https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?w=200&q=80' },
+      { key: 'chinese', name: 'Chinese & Noodles', filter: 'Chinese', image: 'https://images.unsplash.com/photo-1585032226651-759b368d7246?w=200&q=80' },
+      { key: 'bakery', name: 'Cakes & Bakery', filter: 'Bakery', image: 'https://images.unsplash.com/photo-1551024506-0bccd828d307?w=200&q=80' },
+      { key: 'dosa', name: 'Dosa & South Indian', filter: 'Dosa', image: 'https://images.unsplash.com/photo-1589301760014-d929f3979dbc?w=200&q=80' },
+      { key: 'sandwich', name: 'Sandwich & Rolls', filter: 'Sandwich', image: 'https://images.unsplash.com/photo-1528735602780-2552fd46c7af?w=200&q=80' },
+      { key: 'sweets', name: 'Sweets & Mithai', filter: 'Sweets', image: 'https://images.unsplash.com/photo-1599488615731-7e5c2823ff28?w=200&q=80' },
+      { key: 'snacks', name: 'Snacks & Chaat', filter: 'Snacks', image: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?w=200&q=80' },
+      { key: 'biryani', name: 'Biryani & Rice', filter: 'Biryani', image: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=200&q=80' },
+      { key: 'thali', name: 'Thali & Meals', filter: 'Thali', image: 'https://images.unsplash.com/photo-1546833998-877b37c2e5c6?w=200&q=80' },
+      { key: 'beverages', name: 'Beverages & Drinks', filter: 'Beverages', image: 'https://images.unsplash.com/photo-1517256064527-09c73fc73e38?w=200&q=80' },
+    ];
+
+    // Scan all menu items and restaurant names
+    const matchedCategories = [];
+    const allText = [];
+
+    restaurants.forEach(r => {
+      allText.push(r.name.toLowerCase());
+      if (r.cuisine) allText.push(r.cuisine.toLowerCase());
+      if (Array.isArray(r.menu)) {
+        r.menu.forEach(m => {
+          if (m.name) allText.push(m.name.toLowerCase());
+          if (m.category) allText.push(m.category.toLowerCase());
+        });
+      }
+    });
+
+    const combinedText = allText.join(' ');
+
+    categoryPresets.forEach(preset => {
+      let count = 0;
+      const lowerKey = preset.key.toLowerCase();
+      const lowerFilter = preset.filter.toLowerCase();
+
       restaurants.forEach(r => {
-        if (Array.isArray(r.menu)) {
-          r.menu.forEach(item => {
-            if (item.category) categorySet.add(item.category);
+        const rName = (r.name || '').toLowerCase();
+        const rCuisine = (r.cuisine || '').toLowerCase();
+        let matches = rName.includes(lowerKey) || rCuisine.includes(lowerKey) || rName.includes(lowerFilter);
+
+        if (!matches && Array.isArray(r.menu)) {
+          matches = r.menu.some(m => {
+            const mName = (m.name || '').toLowerCase();
+            const mCat = (m.category || '').toLowerCase();
+            return mName.includes(lowerKey) || mName.includes(lowerFilter) || mCat.includes(lowerKey);
           });
         }
-      });
-      
-      categoryList = Array.from(categorySet).sort();
-    }
 
-    console.log(`📂 Found ${categoryList.length} food categories: ${categoryList.join(', ')}`);
+        if (matches) count++;
+      });
+
+      if (count > 0 || combinedText.includes(lowerKey) || combinedText.includes(lowerFilter)) {
+        matchedCategories.push({
+          id: preset.key,
+          name: preset.name,
+          filter: preset.filter,
+          image: preset.image,
+          count,
+        });
+      }
+    });
+
+    // If still empty, return all presets
+    const result = matchedCategories.length > 0 ? matchedCategories : categoryPresets;
 
     res.json({
       success: true,
-      data: categoryList,
+      data: result,
     });
   } catch (error) {
     console.error('❌ Error fetching food categories:', error);

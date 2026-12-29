@@ -4,14 +4,91 @@ const DeliveryPerson = require('../models/DeliveryPerson');
 const Order = require('../models/Order');
 const { body, validationResult } = require('express-validator');
 const { sendOTP } = require('../utils/emailService');
-const { verifyToken, requireDelivery } = require('../middleware/auth');
+const { verifyToken, getUser, requireDelivery, requireAdmin } = require('../middleware/auth');
 
 // Delivery person login is now handled by authController
 // This route is removed to avoid conflicts
 
-// Get delivery person orders
-router.get('/:id/orders', async (req, res) => {
+// Dedicated aggregated stats endpoint for delivery partner home screen
+router.get('/:id/stats', verifyToken, getUser, requireDelivery, async (req, res) => {
   try {
+    if (req.params.id !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized to view these stats' });
+    }
+    const deliveryPerson = req.userDetails;
+    const commissionRate = typeof deliveryPerson?.commission === 'number' ? deliveryPerson.commission : 10;
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    const [statsResult] = await Order.aggregate([
+      {
+        $match: {
+          deliveryPersonId: new (require('mongoose').Types.ObjectId)(req.params.id),
+          isActive: true,
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          pendingDeliveries: {
+            $sum: {
+              $cond: [{ $in: ['$status', ['Accepted', 'Preparing', 'Ready for Delivery', 'Out for Delivery', 'Arriving Soon']] }, 1, 0],
+            },
+          },
+          completedDeliveries: {
+            $sum: { $cond: [{ $eq: ['$status', 'Delivered'] }, 1, 0] },
+          },
+          todayDeliveries: {
+            $sum: { $cond: [{ $gte: ['$createdAt', today] }, 1, 0] },
+          },
+          todayCompletedAmount: {
+            $sum: {
+              $cond: [
+                { $and: [{ $eq: ['$status', 'Delivered'] }, { $gte: ['$createdAt', today] }] },
+                '$totalAmount',
+                0,
+              ],
+            },
+          },
+          totalCompletedAmount: {
+            $sum: { $cond: [{ $eq: ['$status', 'Delivered'] }, '$totalAmount', 0] },
+          },
+        },
+      },
+    ]);
+
+    const s = statsResult || {
+      pendingDeliveries: 0,
+      completedDeliveries: 0,
+      todayDeliveries: 0,
+      todayCompletedAmount: 0,
+      totalCompletedAmount: 0,
+    };
+
+    res.json({
+      success: true,
+      data: {
+        todayDeliveries: s.todayDeliveries,
+        pendingDeliveries: s.pendingDeliveries,
+        completedDeliveries: s.completedDeliveries,
+        earningsToday: Math.round((s.todayCompletedAmount * commissionRate) / 100),
+        totalEarnings: Math.round((s.totalCompletedAmount * commissionRate) / 100),
+        commissionRate,
+      },
+    });
+  } catch (error) {
+    console.error('Error fetching delivery stats:', error);
+    res.status(500).json({ success: false, message: 'Failed to fetch stats' });
+  }
+});
+
+// Get delivery person orders (delivery partner self only)
+router.get('/:id/orders', verifyToken, getUser, requireDelivery, async (req, res) => {
+  try {
+    if (req.params.id !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized to view these orders' });
+    }
     const { status, limit = 20, page = 1 } = req.query;
     
     let query = { 
@@ -53,12 +130,18 @@ router.get('/:id/orders', async (req, res) => {
   }
 });
 
-// Update delivery person location
+// Update delivery person location (delivery partner self only)
 router.patch('/:id/location', [
-  body('latitude').isFloat().withMessage('Valid latitude is required'),
-  body('longitude').isFloat().withMessage('Valid longitude is required')
+  verifyToken,
+  getUser,
+  requireDelivery,
+  body('latitude').isFloat({ min: -90, max: 90 }).withMessage('Valid latitude is required'),
+  body('longitude').isFloat({ min: -180, max: 180 }).withMessage('Valid longitude is required')
 ], async (req, res) => {
   try {
+    if (req.params.id !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized to update this location' });
+    }
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({
@@ -79,6 +162,27 @@ router.patch('/:id/location', [
     }
     
     await deliveryPerson.updateLocation(latitude, longitude);
+
+    // Broadcast live rider GPS coordinates to active assigned order rooms
+    try {
+      const io = req.app.get('io');
+      if (io) {
+        const activeOrders = await Order.find({
+          deliveryPersonId: deliveryPerson._id,
+          status: { $in: ['Accepted', 'Preparing', 'Ready for Delivery', 'Out for Delivery', 'Arriving Soon'] },
+        }).select('_id orderId').lean();
+        const payload = {
+          deliveryPersonId: String(deliveryPerson._id),
+          latitude: Number(latitude),
+          longitude: Number(longitude),
+          updatedAt: new Date().toISOString(),
+        };
+        activeOrders.forEach((o) => {
+          io.to(`order_${o._id}`).emit('deliveryLocationUpdated', { ...payload, orderId: o.orderId, orderMongoId: String(o._id) });
+          io.to(`order_${o.orderId}`).emit('deliveryLocationUpdated', { ...payload, orderId: o.orderId, orderMongoId: String(o._id) });
+        });
+      }
+    } catch {}
     
     res.json({
       success: true,
@@ -94,11 +198,17 @@ router.patch('/:id/location', [
   }
 });
 
-// Update delivery person availability
+// Update delivery person availability (delivery partner self only)
 router.patch('/:id/availability', [
+  verifyToken,
+  getUser,
+  requireDelivery,
   body('isAvailable').isBoolean().withMessage('isAvailable must be boolean')
 ], async (req, res) => {
   try {
+    if (req.params.id !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized to update availability' });
+    }
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({
@@ -134,20 +244,20 @@ router.patch('/:id/availability', [
   }
 });
 
-// Generate and send OTP for delivery
-router.post('/:orderId/generate-otp', async (req, res) => {
+// Generate and send OTP for delivery (assigned delivery partner only)
+router.post('/:orderId/generate-otp', verifyToken, getUser, requireDelivery, async (req, res) => {
   try {
     const { orderId } = req.params;
-    console.log('Generating OTP for order:', orderId);
-    
     const order = await Order.findById(orderId);
     
     if (!order) {
-      console.log('Order not found:', orderId);
       return res.status(404).json({ success: false, message: 'Order not found' });
     }
+
+    if (!order.deliveryPersonId || order.deliveryPersonId.toString() !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized for this order' });
+    }
     
-    console.log('Order status:', order.status);
     if (order.status !== 'Out for Delivery') {
       return res.status(400).json({ 
         success: false, 
@@ -155,7 +265,6 @@ router.post('/:orderId/generate-otp', async (req, res) => {
       });
     }
     
-    console.log('Customer email:', order.customerInfo?.email);
     if (!order.customerInfo.email) {
       return res.status(400).json({ 
         success: false, 
@@ -163,10 +272,8 @@ router.post('/:orderId/generate-otp', async (req, res) => {
       });
     }
     
-    // Generate OTP
-    console.log('Generating OTP...');
+    // Generate OTP (never log plaintext OTP)
     await order.generateOTP();
-    console.log('OTP generated:', order.otp.code);
     
     // Send OTP email to customer
     console.log('Sending OTP email to:', order.customerInfo.email);
@@ -204,7 +311,7 @@ router.post('/:orderId/generate-otp', async (req, res) => {
 // OTP verification for delivery completion
 const { sendOrderStatusUpdate } = require('../utils/emailService');
 
-router.post('/:orderId/verify-otp', async (req, res) => {
+router.post('/:orderId/verify-otp', verifyToken, getUser, requireDelivery, async (req, res) => {
   try {
     const { orderId } = req.params;
     const { otp } = req.body;
@@ -212,6 +319,10 @@ router.post('/:orderId/verify-otp', async (req, res) => {
     const order = await Order.findById(orderId);
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found' });
+    }
+
+    if (!order.deliveryPersonId || order.deliveryPersonId.toString() !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized for this order' });
     }
     
     if (!order.otp || !order.otp.code) {
@@ -228,6 +339,15 @@ router.post('/:orderId/verify-otp', async (req, res) => {
     order.status = 'Delivered';
     order.actualDeliveryTime = new Date();
     await order.save();
+
+    try {
+      const io = req.app.get('io');
+      if (io) {
+        const payload = { orderId: order.orderId, orderMongoId: String(order._id), status: 'Delivered', updatedAt: new Date().toISOString() };
+        io.to(`order_${order._id}`).emit('orderStatusUpdated', payload);
+        io.to(`order_${order.orderId}`).emit('orderStatusUpdated', payload);
+      }
+    } catch {}
 
     // Award 1 Zaika Coin to the customer
     if (order.customerInfo && order.customerInfo.email) {
@@ -250,8 +370,8 @@ router.post('/:orderId/verify-otp', async (req, res) => {
   }
 });
 
-// Test email service
-router.post('/test-email', async (req, res) => {
+// Test email service (admin only)
+router.post('/test-email', verifyToken, getUser, requireAdmin, async (req, res) => {
   try {
     const { email } = req.body;
     
@@ -287,14 +407,18 @@ router.post('/test-email', async (req, res) => {
   }
 });
 
-// Resend OTP if expired or not received
-router.post('/:orderId/resend-otp', async (req, res) => {
+// Resend OTP if expired or not received (assigned delivery partner only)
+router.post('/:orderId/resend-otp', verifyToken, getUser, requireDelivery, async (req, res) => {
   try {
     const { orderId } = req.params;
     const order = await Order.findById(orderId);
     
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found' });
+    }
+
+    if (!order.deliveryPersonId || order.deliveryPersonId.toString() !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized for this order' });
     }
     
     if (order.status !== 'Out for Delivery') {

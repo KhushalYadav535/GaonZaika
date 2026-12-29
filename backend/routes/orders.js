@@ -1,216 +1,444 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
+const { body, validationResult } = require('express-validator');
 const Order = require('../models/Order');
 const Restaurant = require('../models/Restaurant');
 const DeliveryPerson = require('../models/DeliveryPerson');
-const { body, validationResult } = require('express-validator');
-const sendOTP = require('../utils/emailService');
 const Customer = require('../models/Customer');
-const mongoose = require('mongoose');
+const { sendOTP } = require('../utils/emailService');
 const pushNotificationService = require('../services/pushNotificationService');
-const { verifyToken, getUser, requireDelivery } = require('../middleware/auth');
+const { verifyToken, getUser, requireCustomer, requireDelivery } = require('../middleware/auth');
+const {
+  MIN_GROCERY_ORDER,
+  ZAIKA_COINS_REQUIRED,
+  validateFoodOrderItem,
+  checkMinimumOrder,
+  calculateDeliveryFee,
+  calculateSurgeFee,
+  validateCouponApplicability,
+  calculateCouponDiscount,
+  calculateZaikaCoinsDiscount,
+  calculateOrderTotals,
+  calculateDeliveryCommission
+} = require('../services/orderPricingService');
+const {
+  decrementGroceryStock,
+  rollbackGroceryStock,
+  restoreCancelledOrderStock,
+  emitOrderStatus,
+  emitNewOrder
+} = require('../services/orderInventoryService');
+
+const isAdminRole = (role) => ['admin', 'super_admin', 'moderator'].includes(role);
+
+const canUserAccessOrder = async (req, order) => {
+  const { id: userId, role } = req.user;
+  if (isAdminRole(role)) return true;
+  if (role === 'customer') {
+    const emailMatch = order.customerInfo?.email && req.userDetails?.email && order.customerInfo.email === req.userDetails.email;
+    const phoneMatch = order.customerInfo?.phone && req.userDetails?.phone && order.customerInfo.phone === req.userDetails.phone;
+    return Boolean(emailMatch || phoneMatch);
+  }
+  if (role === 'delivery') {
+    return Boolean(order.deliveryPersonId && order.deliveryPersonId.toString() === userId);
+  }
+  if (role === 'vendor') {
+    if (order.vendorId && order.vendorId.toString() === userId) return true;
+    if (order.restaurantId) {
+      const ownsRest = await Restaurant.exists({ _id: order.restaurantId, vendorId: userId });
+      return Boolean(ownsRest);
+    }
+  }
+  return false;
+};
+
+const validateFoodItemsForRestaurant = (items, restaurant) => {
+  const validatedItems = [];
+  let subtotal = 0;
+
+  for (const item of items) {
+    const dbItem = item.menuItemId && mongoose.Types.ObjectId.isValid(item.menuItemId)
+      ? restaurant.menu.id(item.menuItemId)
+      : null;
+    const result = validateFoodOrderItem(item, dbItem, restaurant.name);
+    if (!result.valid) {
+      return { ok: false, message: result.message };
+    }
+    subtotal += result.lineTotal;
+    validatedItems.push(result.validatedItem);
+  }
+
+  return { ok: true, validatedItems, subtotal };
+};
+
+const notifyCustomerOnStatusChange = async (order, status, reason) => {
+  if (!order.customerInfo || !order.customerInfo.email) return;
+  try {
+    const restaurant = await Restaurant.findById(order.restaurantId);
+    const restaurantName = restaurant ? restaurant.name : 'Restaurant';
+    const customer = await Customer.findOne({ email: order.customerInfo.email });
+    if (!customer || !customer.pushToken) return;
+
+    switch (status) {
+      case 'Accepted':
+        await pushNotificationService.sendOrderAcceptedToCustomer(
+          customer.pushToken,
+          order.orderId,
+          restaurantName,
+          order.estimatedDeliveryTime || '30-45'
+        );
+        console.log(`✅ Order Accepted notification sent for ${order.orderId}`);
+        break;
+      case 'Preparing':
+        await pushNotificationService.sendOrderPreparingNotification(
+          customer.pushToken,
+          order.orderId,
+          restaurantName
+        );
+        console.log(`👨‍🍳 Order Preparing notification sent for ${order.orderId}`);
+        break;
+      case 'Ready for Delivery': {
+        const onlineDeliveryBoys = await DeliveryPerson.find({ isOnline: true, isAvailable: true });
+        const deliveryTokens = onlineDeliveryBoys.map((d) => d.pushToken).filter(Boolean);
+        if (deliveryTokens.length > 0) {
+          await pushNotificationService.sendOrderReadyForDeliveryBoys(
+            deliveryTokens,
+            order.orderId,
+            restaurantName,
+            order.customerInfo.name,
+            order.deliveryDistance || 'N/A',
+            order.totalAmount
+          );
+          console.log(`🚗 Order Ready notification sent to ${deliveryTokens.length} delivery boys for ${order.orderId}`);
+        }
+        await pushNotificationService.sendOrderStatusUpdate(
+          customer.pushToken,
+          order.orderId,
+          'Your order is ready for delivery',
+          restaurantName
+        );
+        break;
+      }
+      case 'Out for Delivery':
+        if (order.deliveryPersonId) {
+          const deliveryPerson = await DeliveryPerson.findById(order.deliveryPersonId);
+          if (deliveryPerson) {
+            await pushNotificationService.sendOutForDeliveryNotification(
+              customer.pushToken,
+              order.orderId,
+              deliveryPerson.name,
+              deliveryPerson.phone,
+              '20'
+            );
+            console.log(`📍 Out for Delivery notification sent for ${order.orderId}`);
+          }
+        }
+        break;
+      case 'Delivered':
+        await pushNotificationService.sendOrderDeliveredNotification(
+          customer.pushToken,
+          order.orderId,
+          restaurantName
+        );
+        console.log(`✨ Order Delivered notification sent for ${order.orderId}`);
+        break;
+      case 'Cancelled':
+        await pushNotificationService.sendOrderCancelledNotification(
+          customer.pushToken,
+          order.orderId,
+          reason || 'Due to unavailability'
+        );
+        console.log(`❌ Order Cancelled notification sent for ${order.orderId}`);
+        break;
+    }
+  } catch (notificationError) {
+    console.error('Error sending push notification:', notificationError);
+  }
+};
+
+const notifyAssignedDeliveryBoy = async (order, status) => {
+  if (!order.deliveryPersonId) return;
+  try {
+    const deliveryPerson = await DeliveryPerson.findById(order.deliveryPersonId);
+    if (!deliveryPerson || !deliveryPerson.pushToken || !pushNotificationService.validatePushToken(deliveryPerson.pushToken)) {
+      return;
+    }
+    const messages = {
+      Accepted: ['📋 Order Assigned', `Order #${order.orderId} has been accepted. Get ready for pickup!`],
+      Preparing: ['👨‍🍳 Order Being Prepared', `Order #${order.orderId} is being prepared. Be ready soon.`],
+      'Ready for Delivery': ['🍽️ Order Ready!', `Order #${order.orderId} is ready. Head to the restaurant for pickup!`],
+      Cancelled: ['❌ Order Cancelled', `Order #${order.orderId} has been cancelled.`]
+    };
+    if (!messages[status]) return;
+    const [deliveryTitle, deliveryBody] = messages[status];
+    await pushNotificationService.sendPushNotification(
+      deliveryPerson.pushToken,
+      deliveryTitle,
+      deliveryBody,
+      { type: 'order_update', orderId: order._id.toString(), status },
+      { priority: 'high', channelId: 'order-notifications' }
+    );
+    console.log(`🚴 Delivery boy notification sent for order ${order.orderId}: ${status}`);
+  } catch (deliveryNotifError) {
+    console.error('Error sending delivery boy notification:', deliveryNotifError);
+  }
+};
 
 // Validation middleware
 const validateOrder = [
-  body('restaurantId').isMongoId().withMessage('Invalid restaurant ID'),
+  body('restaurantId')
+    .if((value, { req }) => req.body.orderType !== 'grocery')
+    .isMongoId()
+    .withMessage('Invalid restaurant ID'),
   body('customerInfo.name').notEmpty().withMessage('Customer name is required'),
   body('customerInfo.phone').isMobilePhone('en-IN').withMessage('Valid phone number is required'),
   body('customerInfo.address').notEmpty().withMessage('Delivery address is required'),
   body('items').isArray({ min: 1 }).withMessage('At least one item is required'),
   body('items.*.name').notEmpty().withMessage('Item name is required'),
-  body('items.*.price').isNumeric().withMessage('Valid price is required'),
-  body('items.*.quantity').isInt({ min: 1 }).withMessage('Valid quantity is required'),
-  body('totalAmount').isNumeric().withMessage('Valid total amount is required')
+  body('items.*.price').isFloat({ min: 0 }).withMessage('Valid non-negative price is required'),
+  body('items.*.quantity').isInt({ min: 1, max: 50 }).withMessage('Valid quantity (1-50) is required'),
+  body('totalAmount').isFloat({ min: 0 }).withMessage('Valid total amount is required')
 ];
 
-// Place new order
-router.post('/', validateOrder, async (req, res) => {
+// Place new order (authenticated customer only — server recalculates prices, coupons & coins)
+router.post('/', verifyToken, getUser, requireCustomer, validateOrder, async (req, res) => {
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({
-        success: false,
-        message: 'Validation failed',
-        errors: errors.array()
-      });
+      return res.status(400).json({ success: false, message: 'Validation failed', errors: errors.array() });
     }
 
     const {
       restaurantId,
-      customerId,
+      vendorId,
+      orderType = 'food',
       customerInfo,
       items,
-      subtotal,
-      deliveryFee = 20,
-      surgeFee = 0,
-      totalAmount,
       notes,
       paymentMethod = 'Cash on Delivery',
       useZaikaCoins = false,
-      couponCode = null,
-      couponDiscount = 0
+      couponCode = null
     } = req.body;
 
-    // --- ENFORCE GAON MART MAX QUANTITY ---
-    const GroceryItem = require('../models/GroceryItem');
-    for (const item of items) {
-      if (item.menuItemId) {
-        try {
-          const groceryItem = await GroceryItem.findById(item.menuItemId);
-          if (groceryItem && groceryItem.maxQuantityPerUser > 0) {
-            if (item.quantity > groceryItem.maxQuantityPerUser) {
-              return res.status(400).json({
-                success: false,
-                message: `You can only order up to ${groceryItem.maxQuantityPerUser} of ${groceryItem.name}`
-              });
-            }
-          }
-        } catch(e) {} // Not a grocery item, ignore
-      }
-    }
-    // ----------------------------------------
-
-    // Fetch dynamic delivery fee from AppConfig
-    const AppConfig = require('../models/AppConfig');
-    let config = await AppConfig.findOne({ configId: 'global_config' });
-    let dynamicDeliveryFee = config?.customerDeliveryFee !== undefined ? config.customerDeliveryFee : 20;
-    
-    // Check for free delivery threshold
-    if (config?.freeDeliveryThreshold && subtotal >= config.freeDeliveryThreshold) {
-      dynamicDeliveryFee = 0;
-    }
-    
-    // Get customer email and check zaika coins for order lookup
-    let customerEmail = null;
-    let customerObj = null;
-    if (customerId) {
-      const customer = await Customer.findById(customerId);
-      if (customer) {
-        customerEmail = customer.email;
-        customerObj = customer;
-      }
-    }
-
-    // Process Zaika Coins for free delivery
-    let appliedZaikaCoins = false;
-    if (useZaikaCoins && customerObj && customerObj.zaikaCoins >= 10) {
-      dynamicDeliveryFee = 0;
-      appliedZaikaCoins = true;
-      // Deduct 10 coins
-      customerObj.zaikaCoins -= 10;
-      await customerObj.save();
-    }
-    
-    // Check Rain Mode / Surge Pricing from backend config
-    let secureSurgeFee = 0;
-    if (config?.isRainModeActive) {
-      secureSurgeFee = config?.surgeFeeValue || 15; // default to 15 if not set
-    }
-    
-    // Override the request's deliveryFee with our trusted dynamic fee
-    // We also recalculate the totalAmount to be secure
-    const secureDeliveryFee = dynamicDeliveryFee;
-    const secureTotalAmount = subtotal + secureDeliveryFee + secureSurgeFee - couponDiscount;
-    // Verify restaurant exists and is open
-    const restaurant = await Restaurant.findById(restaurantId);
-    if (!restaurant) {
-      return res.status(404).json({
-        success: false,
-        message: 'Restaurant not found'
-      });
-    }
-
-    if (!restaurant.isOpen || !restaurant.isActive) {
-      return res.status(400).json({
-        success: false,
-        message: 'Restaurant is currently closed'
-      });
-    }
-
-    // Check if vendor is live
+    const customerObj = req.userDetails;
+    const customerEmail = customerObj?.email || customerInfo?.email || null;
     const Vendor = require('../models/Vendor');
-    const vendor = await Vendor.findOne({ restaurantId: restaurantId });
-    if (!vendor || !vendor.isLive) {
-      return res.status(400).json({
-        success: false,
-        message: 'Restaurant is currently offline. Please try again later.'
-      });
-    }
 
-    // Verify minimum order amount
-    if (subtotal < restaurant.minOrder) {
-      const shortfall = restaurant.minOrder - subtotal;
-      return res.status(400).json({
-        success: false,
-        message: `Minimum order amount is ₹${restaurant.minOrder}. Add ₹${shortfall} more to your cart.`,
-        errorType: 'MIN_ORDER_NOT_MET',
-        data: {
-          currentAmount: subtotal,
-          minimumAmount: restaurant.minOrder,
-          shortfall: shortfall,
-          restaurantName: restaurant.name
-        }
-      });
-    }
+    let finalVendor = null;
+    let finalRestaurant = null;
+    let validatedItems = [];
+    let decrementedGroceryItems = [];
+    let secureSubtotal = 0;
 
-    // ─── Affiliate Coupon Tracking ───────────────────────────────
-    let affiliateRef = null;
-    if (couponCode) {
-      try {
-        const Coupon = require('../models/Coupon');
-        const Affiliate = require('../models/Affiliate');
-        const couponDoc = await Coupon.findOne({ code: couponCode.toUpperCase(), isActive: true });
-        if (couponDoc && couponDoc.isAffiliate && couponDoc.affiliateId) {
-          affiliateRef = couponDoc.affiliateId;
-        }
-      } catch (affiliateErr) {
-        console.error('Affiliate coupon lookup error:', affiliateErr);
+    if (orderType === 'grocery') {
+      finalVendor = vendorId
+        ? await Vendor.findById(vendorId)
+        : await Vendor.findOne({ vendorType: 'gaon_mart' });
+
+      if (!finalVendor || !finalVendor.isActive || !finalVendor.isLive) {
+        return res.status(400).json({
+          success: false,
+          message: 'Gaon Mart is currently offline. Please try again later.'
+        });
+      }
+
+      const stockResult = await decrementGroceryStock(items);
+      if (!stockResult.ok) {
+        return res.status(stockResult.status).json({ success: false, message: stockResult.message });
+      }
+      validatedItems = stockResult.validatedItems;
+      decrementedGroceryItems = stockResult.decrementedItems;
+      secureSubtotal = stockResult.subtotal;
+
+      const minCheck = checkMinimumOrder(
+        secureSubtotal,
+        MIN_GROCERY_ORDER,
+        'Gaon Mart',
+        `Minimum order amount for Gaon Mart is ₹${MIN_GROCERY_ORDER}. Add ₹${MIN_GROCERY_ORDER - secureSubtotal} more to your cart.`
+      );
+      if (!minCheck.met) {
+        await rollbackGroceryStock(decrementedGroceryItems);
+        return res.status(400).json(minCheck.errorBody);
+      }
+    } else {
+      finalRestaurant = await Restaurant.findById(restaurantId);
+      if (!finalRestaurant) {
+        return res.status(404).json({ success: false, message: 'Restaurant not found' });
+      }
+      if (!finalRestaurant.isOpen || !finalRestaurant.isActive) {
+        return res.status(400).json({ success: false, message: 'Restaurant is currently closed' });
+      }
+
+      finalVendor = await Vendor.findOne({ restaurantId });
+      if (!finalVendor || !finalVendor.isLive) {
+        return res.status(400).json({
+          success: false,
+          message: 'Restaurant is currently offline. Please try again later.'
+        });
+      }
+
+      const foodResult = validateFoodItemsForRestaurant(items, finalRestaurant);
+      if (!foodResult.ok) {
+        return res.status(400).json({ success: false, message: foodResult.message });
+      }
+      validatedItems = foodResult.validatedItems;
+      secureSubtotal = foodResult.subtotal;
+
+      const minCheck = checkMinimumOrder(secureSubtotal, finalRestaurant.minOrder, finalRestaurant.name);
+      if (!minCheck.met) {
+        return res.status(400).json(minCheck.errorBody);
       }
     }
 
-    // Create order with enhanced delivery information
+    // Resolve hyperlocal Zone with independent Food vs Gaon Mart service check
+    const Zone = require('../models/Zone');
+    const { extractLatLng, findMatchingZone, isServiceEnabledInZone } = require('../services/zoneService');
+    const serviceKey = orderType === 'grocery' ? 'mart' : 'food';
+    let resolvedZone = null;
+    if (finalRestaurant?.zoneId) {
+      resolvedZone = await Zone.findById(finalRestaurant.zoneId).lean();
+    }
+    if (!resolvedZone) {
+      const custPoint = extractLatLng(customerInfo?.deliveryDetails?.coordinates);
+      if (custPoint) {
+        const activeZones = await Zone.find({ isActive: true }).lean();
+        const match = findMatchingZone(custPoint.lat, custPoint.lng, activeZones, { liveOnly: true, service: serviceKey });
+        if (match) resolvedZone = match.zone;
+      }
+    }
+    if (resolvedZone && resolvedZone.status === 'live' && !isServiceEnabledInZone(resolvedZone, serviceKey)) {
+      await rollbackGroceryStock(decrementedGroceryItems);
+      return res.status(400).json({
+        success: false,
+        message:
+          serviceKey === 'mart'
+            ? `Gaon Mart is not live in ${resolvedZone.name} yet.`
+            : `Food delivery is temporarily unavailable in ${resolvedZone.name}.`,
+      });
+    }
+
+    // Fetch dynamic delivery fee & surge fee from Zone settings (falling back to global AppConfig)
+    const AppConfig = require('../models/AppConfig');
+    const config = await AppConfig.findOne({ configId: 'global_config' });
+    const effectiveConfig = resolvedZone?.settings
+      ? {
+          customerDeliveryFee: resolvedZone.settings.baseDeliveryFee ?? config?.customerDeliveryFee,
+          freeDeliveryThreshold: resolvedZone.settings.freeDeliveryThreshold ?? config?.freeDeliveryThreshold,
+          isRainModeActive: Boolean(resolvedZone.settings.isRainModeActive || config?.isRainModeActive),
+          surgeFeeValue: resolvedZone.settings.isRainModeActive
+            ? (resolvedZone.settings.surgeFee || config?.surgeFeeValue)
+            : config?.surgeFeeValue,
+        }
+      : config;
+    let dynamicDeliveryFee = calculateDeliveryFee(secureSubtotal, effectiveConfig);
+
+    // Server-side coupon & affiliate validation
+    let affiliateRef = null;
+    let appliedCouponDoc = null;
+    let secureCouponDiscount = 0;
+    if (couponCode) {
+      const Coupon = require('../models/Coupon');
+      const couponDoc = await Coupon.findOne({ code: String(couponCode).toUpperCase().trim(), isActive: true });
+      const applicability = validateCouponApplicability(couponDoc, {
+        subtotal: secureSubtotal,
+        orderType,
+        restaurantId
+      });
+      if (!applicability.valid) {
+        await rollbackGroceryStock(decrementedGroceryItems);
+        return res.status(400).json({ success: false, message: applicability.message });
+      }
+
+      appliedCouponDoc = couponDoc;
+      const couponResult = calculateCouponDiscount(couponDoc, secureSubtotal, dynamicDeliveryFee);
+      secureCouponDiscount = couponResult.couponDiscount;
+      dynamicDeliveryFee = couponResult.deliveryFee;
+
+      if (couponDoc.isAffiliate && couponDoc.affiliateId) {
+        affiliateRef = couponDoc.affiliateId;
+      }
+    }
+
+    // Atomic ZaikaCoins deduction (prevents double-spend race condition)
+    let appliedZaikaCoins = false;
+    const coinPreview = calculateZaikaCoinsDiscount({
+      useZaikaCoins,
+      deliveryFee: dynamicDeliveryFee,
+      availableCoins: customerObj ? ZAIKA_COINS_REQUIRED : 0
+    });
+    if (coinPreview.applied) {
+      const deducted = await Customer.findOneAndUpdate(
+        { _id: req.user.id, zaikaCoins: { $gte: ZAIKA_COINS_REQUIRED } },
+        { $inc: { zaikaCoins: -ZAIKA_COINS_REQUIRED } },
+        { new: true }
+      );
+      if (deducted) {
+        dynamicDeliveryFee = coinPreview.deliveryFee;
+        appliedZaikaCoins = true;
+      }
+    }
+
+    const secureSurgeFee = calculateSurgeFee(effectiveConfig);
+    const { deliveryFee: secureDeliveryFee, totalAmount: secureTotalAmount } = calculateOrderTotals({
+      subtotal: secureSubtotal,
+      deliveryFee: dynamicDeliveryFee,
+      surgeFee: secureSurgeFee,
+      couponDiscount: secureCouponDiscount
+    });
+
     const order = new Order({
-      restaurantId,
+      restaurantId: orderType === 'food' ? restaurantId : undefined,
+      vendorId: orderType === 'grocery' ? (finalVendor ? finalVendor._id : undefined) : undefined,
+      zoneId: resolvedZone ? resolvedZone._id : null,
+      orderType,
       customerInfo: {
         ...customerInfo,
         email: customerEmail,
         deliveryDetails: customerInfo.deliveryDetails || {}
       },
-      items: items.map(item => ({
-        menuItemId: item.menuItemId || new mongoose.Types.ObjectId(), // Generate if not provided
-        name: item.name,
-        price: item.price,
-        quantity: item.quantity,
-        totalPrice: item.price * item.quantity,
-        addons: item.addons || []
-      })),
-      subtotal,
+      items: validatedItems,
+      subtotal: secureSubtotal,
       deliveryFee: secureDeliveryFee,
       surgeFee: secureSurgeFee,
       totalAmount: secureTotalAmount,
       usedZaikaCoins: appliedZaikaCoins,
       notes,
       paymentMethod,
-      couponCode: couponCode ? couponCode.toUpperCase() : null,
-      couponDiscount: couponDiscount || 0,
+      couponCode: appliedCouponDoc ? appliedCouponDoc.code : null,
+      couponDiscount: secureCouponDiscount,
       affiliateId: affiliateRef
     });
 
-    await order.save();
+    try {
+      await order.save();
+    } catch (saveErr) {
+      await rollbackGroceryStock(decrementedGroceryItems);
+      if (appliedZaikaCoins) {
+        await Customer.updateOne({ _id: req.user.id }, { $inc: { zaikaCoins: ZAIKA_COINS_REQUIRED } }).catch(() => {});
+      }
+      throw saveErr;
+    }
 
-    // ─── Credit affiliate commission after order saved ────────────
-    if (affiliateRef) {
+    // Real-time Socket.IO notifications for vendor & online delivery riders
+    emitNewOrder(req, order, finalVendor?._id);
+
+    // Track coupon usage & credit affiliate commission after order saved
+    if (appliedCouponDoc) {
       try {
-        const Coupon = require('../models/Coupon');
+        appliedCouponDoc.usedCount = (appliedCouponDoc.usedCount || 0) + 1;
+        await appliedCouponDoc.save();
+      } catch (couponErr) {
+        console.error('Error incrementing coupon usage:', couponErr);
+      }
+    }
+    if (affiliateRef && appliedCouponDoc) {
+      try {
         const Affiliate = require('../models/Affiliate');
-        const couponDoc = await Coupon.findOne({ code: couponCode.toUpperCase() });
         const affiliate = await Affiliate.findById(affiliateRef);
-        if (affiliate && couponDoc) {
-          const commission = couponDoc.commissionAmount || affiliate.commissionPerOrder || 0;
+        if (affiliate) {
+          const commission = appliedCouponDoc.commissionAmount || affiliate.commissionPerOrder || 0;
           await affiliate.addCommission(commission);
-          // Also increment usedCount on coupon
-          couponDoc.usedCount = (couponDoc.usedCount || 0) + 1;
-          await couponDoc.save();
           console.log(`✅ Affiliate commission ₹${commission} credited to ${affiliate.name} for order ${order.orderId}`);
         }
       } catch (commErr) {
@@ -218,10 +446,8 @@ router.post('/', validateOrder, async (req, res) => {
       }
     }
 
-    // Generate OTP for delivery verification
     await order.generateOTP();
 
-    // Send OTP to customer (if email is provided)
     if (customerEmail) {
       try {
         await sendOTP(customerEmail, order.otp.code, order.orderId);
@@ -232,32 +458,28 @@ router.post('/', validateOrder, async (req, res) => {
 
     // Send push notification to vendor about new order
     try {
-      // Two-step lookup: Restaurant → Vendor (for reliable pushToken access)
-      const Vendor = require('../models/Vendor');
-      const restaurantDoc = await Restaurant.findById(restaurantId);
-      if (restaurantDoc && restaurantDoc.vendorId) {
-        const vendorDoc = await Vendor.findById(restaurantDoc.vendorId);
-        if (vendorDoc && vendorDoc.pushToken && pushNotificationService.validatePushToken(vendorDoc.pushToken)) {
-          await pushNotificationService.sendNewOrderToVendor(
-            vendorDoc.pushToken,
-            order.orderId,
-            customerInfo.name,
-            secureTotalAmount,
-            items.length
-          );
-          console.log(`🔔 Push notification sent to vendor for new order ${order.orderId}`);
-        } else {
-          console.warn(`⚠️ Vendor pushToken missing or invalid for restaurant ${restaurantId}`);
-        }
+      const targetVendor = finalVendor || (finalRestaurant && finalRestaurant.vendorId
+        ? await Vendor.findById(finalRestaurant.vendorId)
+        : null);
+      if (targetVendor && targetVendor.pushToken && pushNotificationService.validatePushToken(targetVendor.pushToken)) {
+        await pushNotificationService.sendNewOrderToVendor(
+          targetVendor.pushToken,
+          order.orderId,
+          customerInfo.name,
+          secureTotalAmount,
+          items.length
+        );
+        console.log(`🔔 Push notification sent to vendor for new order ${order.orderId}`);
+      } else {
+        console.warn(`⚠️ Vendor pushToken missing or invalid for ${orderType} order ${order.orderId}`);
       }
     } catch (notificationError) {
       console.error('Error sending push notification to vendor:', notificationError);
-      // Don't fail the request if notification fails
     }
 
-    // After order is created, broadcast to all online delivery boys
+    // Broadcast to all online delivery boys
     const onlineDeliveryBoys = await DeliveryPerson.find({ isOnline: true });
-    const pushTokens = onlineDeliveryBoys.map(d => d.pushToken).filter(Boolean);
+    const pushTokens = onlineDeliveryBoys.map((d) => d.pushToken).filter(Boolean);
     if (pushTokens.length > 0) {
       await pushNotificationService.sendPushNotificationToMultiple(
         pushTokens,
@@ -273,10 +495,11 @@ router.post('/', validateOrder, async (req, res) => {
       data: {
         _id: order._id,
         orderId: order.orderId,
+        orderType: order.orderType,
         status: order.status,
-        restaurantName: restaurant.name,
-        restaurantAddress: restaurant.address?.fullAddress || restaurant.address?.street || '',
-        restaurantLocation: restaurant.location?.coordinates || null,
+        restaurantName: orderType === 'grocery' ? 'Gaon Mart' : (finalRestaurant?.name || 'Restaurant'),
+        restaurantAddress: finalRestaurant?.address?.fullAddress || finalRestaurant?.address?.street || '',
+        restaurantLocation: finalRestaurant?.location?.coordinates || null,
         items: order.items,
         customerInfo: order.customerInfo,
         subtotal: order.subtotal,
@@ -287,40 +510,45 @@ router.post('/', validateOrder, async (req, res) => {
         paymentMethod: order.paymentMethod,
         notes: order.notes,
         estimatedDeliveryTime: order.estimatedDeliveryTime,
-        otp: order.otp.code,
+        otp: order.otp.code
       }
     });
-
   } catch (error) {
     console.error('Error placing order:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to place order'
-    });
+    res.status(500).json({ success: false, message: 'Failed to place order' });
   }
 });
 
-// Unified role-based order list
-router.get('/', async (req, res) => {
+// Unified role-based order list (scoped strictly to authenticated user unless admin)
+router.get('/', verifyToken, getUser, async (req, res) => {
   try {
-    const { role, userId, status, limit = 20, page = 1 } = req.query;
-    const skip = (parseInt(page) - 1) * parseInt(limit);
-    let query = { isActive: true };
+    const { status, limit = 20, page = 1 } = req.query;
+    const role = isAdminRole(req.user.role) && req.query.role ? req.query.role : req.user.role;
+    const userId = isAdminRole(req.user.role) && req.query.userId ? req.query.userId : req.user.id;
+    const skip = (parseInt(page, 10) - 1) * parseInt(limit, 10);
+    const query = { isActive: true };
     if (status) query.status = status;
-    if (role && userId) {
-      if (role === 'vendor') {
-        // Find all restaurants for this vendor
-        const restaurants = await Restaurant.find({ vendorId: userId }).select('_id');
-        const restaurantIds = restaurants.map(r => r._id);
-        query.restaurantId = { $in: restaurantIds };
-      } else if (role === 'delivery') {
-        query.deliveryPersonId = userId;
-      } else if (role === 'customer') {
-        // Find customer by id and use email for order lookup
-        const customer = await Customer.findById(userId);
-        if (customer) query['customerInfo.email'] = customer.email;
+
+    if (role === 'vendor') {
+      const restaurants = await Restaurant.find({ vendorId: userId }).select('_id');
+      const restaurantIds = restaurants.map((r) => r._id);
+      query.$or = [
+        { restaurantId: { $in: restaurantIds } },
+        { vendorId: userId }
+      ];
+    } else if (role === 'delivery') {
+      query.deliveryPersonId = userId;
+    } else if (role === 'customer') {
+      const customer = await Customer.findById(userId);
+      if (customer) {
+        const orConds = [];
+        if (customer.email) orConds.push({ 'customerInfo.email': customer.email });
+        if (customer.phone) orConds.push({ 'customerInfo.phone': customer.phone });
+        if (orConds.length > 0) query.$or = orConds;
+        else return res.json({ success: true, data: [], pagination: { page: 1, limit: parseInt(limit, 10), total: 0, pages: 0 } });
       }
     }
+
     const orders = await Order.find(query)
       .populate('restaurantId', 'name cuisine address location contact')
       .populate('deliveryPersonId', 'name phone')
@@ -328,8 +556,7 @@ router.get('/', async (req, res) => {
       .limit(parseInt(limit))
       .skip(skip);
     const total = await Order.countDocuments(query);
-    // Map _id to id for frontend
-    const mappedOrders = orders.map(order => ({ ...order.toObject(), id: order._id }));
+    const mappedOrders = orders.map((order) => ({ ...order.toObject(), id: order._id }));
     res.json({
       success: true,
       data: mappedOrders,
@@ -346,242 +573,81 @@ router.get('/', async (req, res) => {
   }
 });
 
-// Get order by ID
-router.get('/:id', async (req, res) => {
+// Get order by ID (authorized owner or admin only)
+router.get('/:id', verifyToken, getUser, async (req, res) => {
   try {
     const order = await Order.findById(req.params.id)
       .populate('restaurantId', 'name cuisine address contact')
       .populate('deliveryPersonId', 'name phone vehicleDetails');
 
     if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: 'Order not found'
-      });
+      return res.status(404).json({ success: false, message: 'Order not found' });
     }
 
-    res.json({
-      success: true,
-      data: order
-    });
+    const allowed = await canUserAccessOrder(req, order);
+    if (!allowed) {
+      return res.status(403).json({ success: false, message: 'Not authorized to view this order' });
+    }
 
+    res.json({ success: true, data: order });
   } catch (error) {
     console.error('Error fetching order:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to fetch order'
-    });
+    res.status(500).json({ success: false, message: 'Failed to fetch order' });
   }
 });
 
-// Update order status
+// Update order status (authorized vendor, delivery partner, or admin only)
 router.patch('/:id/status', [
+  verifyToken,
+  getUser,
   body('status').isIn(['Order Placed', 'Accepted', 'Preparing', 'Ready for Delivery', 'Out for Delivery', 'Arriving Soon', 'Delivered', 'Cancelled'])
     .withMessage('Invalid status')
 ], async (req, res) => {
   try {
+    if (!['vendor', 'delivery', 'admin', 'super_admin', 'moderator'].includes(req.user.role)) {
+      return res.status(403).json({ success: false, message: 'Not authorized to update order status' });
+    }
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({
-        success: false,
-        message: 'Validation failed',
-        errors: errors.array()
-      });
+      return res.status(400).json({ success: false, message: 'Validation failed', errors: errors.array() });
     }
 
     const { status } = req.body;
     const order = await Order.findById(req.params.id);
-
     if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: 'Order not found'
-      });
+      return res.status(404).json({ success: false, message: 'Order not found' });
     }
 
-    // If status is "Ready for Delivery" or "Out for Delivery", assign delivery person FIRST
+    const allowed = await canUserAccessOrder(req, order);
+    if (!allowed) {
+      return res.status(403).json({ success: false, message: 'Not authorized to update this order' });
+    }
+
+    // Assign an available delivery person before transitioning to Ready / Out for Delivery
     if (['Ready for Delivery', 'Out for Delivery'].includes(status) && !order.deliveryPersonId) {
       const availableDeliveryPerson = await DeliveryPerson.findOne({
         isActive: true,
         isAvailable: true,
-        isOnline: true // Also ensure they are online
+        isOnline: true
       });
-
       if (!availableDeliveryPerson) {
         return res.status(400).json({
           success: false,
           message: 'No delivery boys are currently online and available. Cannot dispatch order.'
         });
       }
-      
       order.deliveryPersonId = availableDeliveryPerson._id;
       order.assignedTo = availableDeliveryPerson._id;
-      // We don't save here yet, it will be saved in updateStatus
     }
 
-    // Store old status for comparison
     const oldStatus = order.status;
-
-    // Update order status (this saves the order)
     await order.updateStatus(status);
+    emitOrderStatus(req, order);
 
-    // Emit real-time status update via Socket.io
-    const io = req.app.get('io');
-    if (io) {
-      io.to(`order_${order.orderId}`).emit('orderStatusUpdated', {
-        orderId: order.orderId,
-        status: order.status,
-        updatedAt: new Date()
-      });
-      console.log(`📡 Socket real-time event sent for order_${order.orderId}`);
+    if (oldStatus !== status) {
+      await notifyCustomerOnStatusChange(order, status, req.body.reason);
     }
-
-    // Send push notifications based on status change
-    if (oldStatus !== status && order.customerInfo && order.customerInfo.email) {
-      try {
-        const restaurant = await Restaurant.findById(order.restaurantId);
-        const restaurantName = restaurant ? restaurant.name : 'Restaurant';
-        const customer = await Customer.findOne({ email: order.customerInfo.email });
-
-        if (customer && customer.pushToken) {
-          // Send appropriate notification based on status
-          switch (status) {
-            case 'Accepted':
-              const estimatedTime = order.estimatedDeliveryTime || '30-45';
-              await pushNotificationService.sendOrderAcceptedToCustomer(
-                customer.pushToken,
-                order.orderId,
-                restaurantName,
-                estimatedTime
-              );
-              console.log(`✅ Order Accepted notification sent for ${order.orderId}`);
-              break;
-
-            case 'Preparing':
-              await pushNotificationService.sendOrderPreparingNotification(
-                customer.pushToken,
-                order.orderId,
-                restaurantName
-              );
-              console.log(`👨‍🍳 Order Preparing notification sent for ${order.orderId}`);
-              break;
-
-            case 'Ready for Delivery':
-              // Notify delivery boys that order is ready
-              const onlineDeliveryBoys = await DeliveryPerson.find({
-                isOnline: true,
-                isAvailable: true
-              });
-              const deliveryTokens = onlineDeliveryBoys.map(d => d.pushToken).filter(Boolean);
-
-              if (deliveryTokens.length > 0) {
-                const distance = order.deliveryDistance || 'N/A';
-                await pushNotificationService.sendOrderReadyForDeliveryBoys(
-                  deliveryTokens,
-                  order.orderId,
-                  restaurantName,
-                  order.customerInfo.name,
-                  distance,
-                  order.totalAmount
-                );
-                console.log(`🚗 Order Ready notification sent to ${deliveryTokens.length} delivery boys for ${order.orderId}`);
-              }
-
-              // Also notify customer that order is ready
-              await pushNotificationService.sendOrderStatusUpdate(
-                customer.pushToken,
-                order.orderId,
-                'Your order is ready for delivery',
-                restaurantName
-              );
-              break;
-
-            case 'Out for Delivery':
-              // Notify customer with delivery boy info
-              if (order.deliveryPersonId) {
-                const deliveryPerson = await DeliveryPerson.findById(order.deliveryPersonId);
-                if (deliveryPerson) {
-                  await pushNotificationService.sendOutForDeliveryNotification(
-                    customer.pushToken,
-                    order.orderId,
-                    deliveryPerson.name,
-                    deliveryPerson.phone,
-                    '20'
-                  );
-                  console.log(`📍 Out for Delivery notification sent for ${order.orderId}`);
-                }
-              }
-              break;
-
-            case 'Delivered':
-              await pushNotificationService.sendOrderDeliveredNotification(
-                customer.pushToken,
-                order.orderId,
-                restaurantName
-              );
-              console.log(`✨ Order Delivered notification sent for ${order.orderId}`);
-              break;
-
-            case 'Cancelled':
-              const cancellationReason = req.body.reason || 'Due to unavailability';
-              await pushNotificationService.sendOrderCancelledNotification(
-                customer.pushToken,
-                order.orderId,
-                cancellationReason
-              );
-              console.log(`❌ Order Cancelled notification sent for ${order.orderId}`);
-              break;
-          }
-        }
-      } catch (notificationError) {
-        console.error('Error sending push notification:', notificationError);
-        // Don't fail the request if notification fails
-      }
-    }
-
-    // ─── Notify assigned delivery boy when status changes ────────────────
-    if (order.deliveryPersonId) {
-      try {
-        const deliveryPerson = await DeliveryPerson.findById(order.deliveryPersonId);
-        if (deliveryPerson && deliveryPerson.pushToken && pushNotificationService.validatePushToken(deliveryPerson.pushToken)) {
-          let deliveryTitle = null;
-          let deliveryBody = null;
-          switch (status) {
-            case 'Accepted':
-              deliveryTitle = '📋 Order Assigned';
-              deliveryBody = `Order #${order.orderId} has been accepted. Get ready for pickup!`;
-              break;
-            case 'Preparing':
-              deliveryTitle = '👨‍🍳 Order Being Prepared';
-              deliveryBody = `Order #${order.orderId} is being prepared. Be ready soon.`;
-              break;
-            case 'Ready for Delivery':
-              deliveryTitle = '🍽️ Order Ready!';
-              deliveryBody = `Order #${order.orderId} is ready. Head to the restaurant for pickup!`;
-              break;
-            case 'Cancelled':
-              deliveryTitle = '❌ Order Cancelled';
-              deliveryBody = `Order #${order.orderId} has been cancelled.`;
-              break;
-            default:
-              break;
-          }
-          if (deliveryTitle) {
-            await pushNotificationService.sendPushNotification(
-              deliveryPerson.pushToken,
-              deliveryTitle,
-              deliveryBody,
-              { type: 'order_update', orderId: order._id.toString(), status },
-              { priority: 'high', channelId: 'order-notifications' }
-            );
-            console.log(`🚴 Delivery boy notification sent for order ${order.orderId}: ${status}`);
-          }
-        }
-      } catch (deliveryNotifError) {
-        console.error('Error sending delivery boy notification:', deliveryNotifError);
-        // Don't fail the request if notification fails
-      }
-    }
+    await notifyAssignedDeliveryBoy(order, status);
 
     res.json({
       success: true,
@@ -592,84 +658,68 @@ router.patch('/:id/status', [
         estimatedDeliveryTime: order.estimatedDeliveryTime
       }
     });
-
   } catch (error) {
     console.error('Error updating order status:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to update order status'
-    });
+    res.status(500).json({ success: false, message: 'Failed to update order status' });
   }
 });
 
-// Verify OTP for delivery
+// Verify OTP for delivery (assigned delivery partner or admin only)
 router.post('/:id/verify-otp', [
+  verifyToken,
+  getUser,
   body('otp').isLength({ min: 4, max: 4 }).isNumeric().withMessage('Valid 4-digit OTP is required')
 ], async (req, res) => {
   try {
+    if (!isAdminRole(req.user.role) && req.user.role !== 'delivery') {
+      return res.status(403).json({ success: false, message: 'Only assigned delivery partner can verify OTP' });
+    }
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({
-        success: false,
-        message: 'Validation failed',
-        errors: errors.array()
-      });
+      return res.status(400).json({ success: false, message: 'Validation failed', errors: errors.array() });
     }
 
     const { otp } = req.body;
     const order = await Order.findById(req.params.id);
-
     if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: 'Order not found'
-      });
+      return res.status(404).json({ success: false, message: 'Order not found' });
     }
 
-    // Verify OTP
-    const isValidOTP = order.verifyOTP(otp);
-
-    if (!isValidOTP) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid or expired OTP'
-      });
+    if (!isAdminRole(req.user.role) && (!order.deliveryPersonId || order.deliveryPersonId.toString() !== req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Not authorized for this order' });
     }
 
-    // Update order status to delivered
+    if (!order.verifyOTP(otp)) {
+      return res.status(400).json({ success: false, message: 'Invalid or expired OTP' });
+    }
+
     await order.updateStatus('Delivered');
 
-    // Update delivery person stats
     if (order.deliveryPersonId) {
       const deliveryPerson = await DeliveryPerson.findById(order.deliveryPersonId);
       if (deliveryPerson) {
-        const commission = (order.totalAmount * deliveryPerson.commission) / 100;
+        const commission = calculateDeliveryCommission(order.totalAmount, deliveryPerson.commission);
         await deliveryPerson.addEarnings(commission);
         await deliveryPerson.updateDeliveryStats('Delivered');
       }
     }
 
-    // Send push notification to customer about delivery completion
     if (order.customerInfo && order.customerInfo.email) {
       try {
         const customer = await Customer.findOne({ email: order.customerInfo.email });
-
         if (customer && customer.pushToken) {
           const restaurant = await Restaurant.findById(order.restaurantId);
           const restaurantName = restaurant ? restaurant.name : 'Restaurant';
-
           await pushNotificationService.sendOrderStatusUpdate(
             customer.pushToken,
             order.orderId,
             'Delivered',
             restaurantName
           );
-
           console.log(`Push notification sent for order ${order.orderId} delivery completion`);
         }
       } catch (notificationError) {
         console.error('Error sending delivery completion notification:', notificationError);
-        // Don't fail the request if notification fails
       }
     }
 
@@ -681,13 +731,9 @@ router.post('/:id/verify-otp', [
         status: order.status
       }
     });
-
   } catch (error) {
     console.error('Error verifying OTP:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to verify OTP'
-    });
+    res.status(500).json({ success: false, message: 'Failed to verify OTP' });
   }
 });
 
@@ -704,21 +750,13 @@ router.patch('/:id/cancel', verifyToken, getUser, async (req, res) => {
 
     const { reason } = req.body;
     const order = await Order.findById(req.params.id);
-
     if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: 'Order not found'
-      });
+      return res.status(404).json({ success: false, message: 'Order not found' });
     }
-    // Check if order can be cancelled
     if (['Delivered', 'Cancelled'].includes(order.status)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Order cannot be cancelled'
-      });
+      return res.status(400).json({ success: false, message: 'Order cannot be cancelled' });
     }
-    // Authorization: Only customer or vendor can cancel
+
     const userId = req.user.id;
     const userRole = req.user.role;
     let allowed = false;
@@ -736,7 +774,6 @@ router.patch('/:id/cancel', verifyToken, getUser, async (req, res) => {
     }
 
     if (userRole === 'vendor') {
-      // Find vendor for this restaurant
       const restaurant = await Restaurant.findById(order.restaurantId);
       console.log('Vendor check:', {
         restaurantFound: !!restaurant,
@@ -744,7 +781,6 @@ router.patch('/:id/cancel', verifyToken, getUser, async (req, res) => {
         userId,
         match: restaurant?.vendorId?.toString() === userId
       });
-
       if (restaurant && restaurant.vendorId && restaurant.vendorId.toString() === userId) {
         allowed = true;
         console.log('Vendor authorization granted');
@@ -753,39 +789,51 @@ router.patch('/:id/cancel', verifyToken, getUser, async (req, res) => {
 
     if (!allowed) {
       console.log('Authorization denied');
-      return res.status(403).json({
-        success: false,
-        message: 'You are not authorized to cancel this order.'
-      });
+      return res.status(403).json({ success: false, message: 'You are not authorized to cancel this order.' });
     }
 
-    console.log('Authorization granted, proceeding with cancellation');
-    // Save cancellation reason
-    order.cancellationReason = reason || null;
-    await order.updateStatus('Cancelled');
-    await order.save();
+    // Atomic cancel transition prevents double-cancel refund race conditions
+    const cancelledOrder = await Order.findOneAndUpdate(
+      { _id: order._id, status: { $nin: ['Delivered', 'Cancelled'] } },
+      {
+        $set: { status: 'Cancelled', cancellationReason: reason || null },
+        $push: { statusHistory: { status: 'Cancelled', timestamp: new Date() } }
+      },
+      { new: true }
+    );
+    if (!cancelledOrder) {
+      return res.status(400).json({ success: false, message: 'Order cannot be cancelled' });
+    }
 
-    // Send push notification to customer about order cancellation
+    // Restore Gaon Mart grocery stock atomically
+    await restoreCancelledOrderStock(cancelledOrder);
+
+    // Refund ZaikaCoins if used on this order
+    if (cancelledOrder.usedZaikaCoins && cancelledOrder.customerInfo?.email) {
+      await Customer.updateOne(
+        { email: cancelledOrder.customerInfo.email },
+        { $inc: { zaikaCoins: ZAIKA_COINS_REQUIRED } }
+      ).catch(() => {});
+    }
+
+    emitOrderStatus(req, cancelledOrder);
+
     if (order.customerInfo && order.customerInfo.email) {
       try {
         const customer = await Customer.findOne({ email: order.customerInfo.email });
-
         if (customer && customer.pushToken) {
           const restaurant = await Restaurant.findById(order.restaurantId);
           const restaurantName = restaurant ? restaurant.name : 'Restaurant';
-
           await pushNotificationService.sendOrderStatusUpdate(
             customer.pushToken,
             order.orderId,
             'Cancelled',
             restaurantName
           );
-
           console.log(`Push notification sent for order ${order.orderId} cancellation`);
         }
       } catch (notificationError) {
         console.error('Error sending cancellation notification:', notificationError);
-        // Don't fail the request if notification fails
       }
     }
 
@@ -800,60 +848,51 @@ router.patch('/:id/cancel', verifyToken, getUser, async (req, res) => {
     });
   } catch (error) {
     console.error('Error cancelling order:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to cancel order'
-    });
+    res.status(500).json({ success: false, message: 'Failed to cancel order' });
   }
 });
 
-// Rate order
+// Rate order (authenticated customer who owns the order only)
 router.post('/:id/rate', [
+  verifyToken,
+  getUser,
+  requireCustomer,
   body('rating').isInt({ min: 1, max: 5 }).withMessage('Rating must be between 1 and 5'),
   body('review').optional().isString().trim()
 ], async (req, res) => {
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({
-        success: false,
-        message: 'Validation failed',
-        errors: errors.array()
-      });
+      return res.status(400).json({ success: false, message: 'Validation failed', errors: errors.array() });
     }
 
     const { rating, review } = req.body;
     const order = await Order.findById(req.params.id);
-
     if (!order) {
-      return res.status(404).json({
-        success: false,
-        message: 'Order not found'
-      });
+      return res.status(404).json({ success: false, message: 'Order not found' });
+    }
+
+    const allowed = await canUserAccessOrder(req, order);
+    if (!allowed) {
+      return res.status(403).json({ success: false, message: 'Not authorized to rate this order' });
     }
 
     if (order.status !== 'Delivered') {
-      return res.status(400).json({
-        success: false,
-        message: 'Can only rate delivered orders'
-      });
+      return res.status(400).json({ success: false, message: 'Can only rate delivered orders' });
     }
-
     if (order.rating) {
-      return res.status(400).json({
-        success: false,
-        message: 'Order already rated'
-      });
+      return res.status(400).json({ success: false, message: 'Order already rated' });
     }
 
     order.rating = rating;
     order.review = review;
     await order.save();
 
-    // Update restaurant rating
-    const restaurant = await Restaurant.findById(order.restaurantId);
-    if (restaurant) {
-      await restaurant.updateRating(rating);
+    if (order.restaurantId) {
+      const restaurant = await Restaurant.findById(order.restaurantId);
+      if (restaurant) {
+        await restaurant.updateRating(rating);
+      }
     }
 
     res.json({
@@ -865,13 +904,9 @@ router.post('/:id/rate', [
         review: order.review
       }
     });
-
   } catch (error) {
     console.error('Error rating order:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to rate order'
-    });
+    res.status(500).json({ success: false, message: 'Failed to rate order' });
   }
 });
 
@@ -880,7 +915,6 @@ router.post('/:orderId/accept', verifyToken, requireDelivery, async (req, res) =
   const { orderId } = req.params;
   const deliveryBoyId = req.user.id;
   try {
-    // Check if delivery boy has an active order
     const activeOrder = await Order.findOne({
       assignedTo: deliveryBoyId,
       status: { $in: ['Accepted', 'Preparing', 'Ready for Delivery', 'Out for Delivery'] }
@@ -888,7 +922,6 @@ router.post('/:orderId/accept', verifyToken, requireDelivery, async (req, res) =
     if (activeOrder) {
       return res.status(400).json({ success: false, message: 'You already have an active order.' });
     }
-    // Atomic assignment: only assign if not already assigned
     const order = await Order.findOneAndUpdate(
       { _id: orderId, assignedTo: null, status: { $in: ['Order Placed'] } },
       { assignedTo: deliveryBoyId, deliveryPersonId: deliveryBoyId, status: 'Accepted' },
@@ -897,11 +930,13 @@ router.post('/:orderId/accept', verifyToken, requireDelivery, async (req, res) =
     if (!order) {
       return res.status(400).json({ success: false, message: 'Order already assigned or not available.' });
     }
+    emitOrderStatus(req, order);
     res.json({ success: true, message: 'Order assigned to you.', order });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Failed to accept order.' });
   }
 });
+
 // Delivery boy completes an order
 router.post('/:orderId/complete', verifyToken, requireDelivery, async (req, res) => {
   const { orderId } = req.params;
@@ -913,73 +948,11 @@ router.post('/:orderId/complete', verifyToken, requireDelivery, async (req, res)
     }
     order.status = 'Delivered';
     await order.save();
+    emitOrderStatus(req, order);
     res.json({ success: true, message: 'Order marked as delivered.' });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Failed to complete order.' });
   }
 });
 
-// ─── RATE ORDER: Customer rates a delivered order ─────────────────────────────
-// POST /api/orders/:orderId/rate
-router.post('/:orderId/rate', verifyToken, async (req, res) => {
-  try {
-    const { orderId } = req.params;
-    const { rating, review } = req.body;
-
-    if (!rating || rating < 1 || rating > 5) {
-      return res.status(400).json({ success: false, message: 'Rating must be between 1 and 5' });
-    }
-
-    const order = await Order.findById(orderId)
-      .populate('restaurantId', '_id name');
-
-    if (!order) {
-      return res.status(404).json({ success: false, message: 'Order not found' });
-    }
-
-    if (order.status !== 'Delivered') {
-      return res.status(400).json({ success: false, message: 'You can only rate delivered orders' });
-    }
-
-    if (order.rating) {
-      return res.status(400).json({ success: false, message: 'You have already rated this order' });
-    }
-
-    order.rating = rating;
-    order.review = review?.trim() || '';
-    await order.save();
-
-    // Update restaurant average rating
-    try {
-      const Restaurant = require('../models/Restaurant');
-      const restaurantId = order.restaurantId?._id || order.restaurantId;
-      if (restaurantId) {
-        const allRatedOrders = await Order.find({
-          restaurantId,
-          rating: { $exists: true, $ne: null }
-        }).select('rating');
-        if (allRatedOrders.length > 0) {
-          const avgRating = allRatedOrders.reduce((sum, o) => sum + o.rating, 0) / allRatedOrders.length;
-          await Restaurant.findByIdAndUpdate(restaurantId, {
-            rating: Math.round(avgRating * 10) / 10,
-            totalRatings: allRatedOrders.length
-          });
-        }
-      }
-    } catch (ratingErr) {
-      console.error('Error updating restaurant rating:', ratingErr);
-      // Non-critical, don't fail the request
-    }
-
-    res.json({
-      success: true,
-      message: 'Thank you for your rating!',
-      data: { rating: order.rating, review: order.review }
-    });
-  } catch (error) {
-    console.error('Error rating order:', error);
-    res.status(500).json({ success: false, message: 'Failed to submit rating' });
-  }
-});
-
-module.exports = router;
+module.exports = router;

@@ -93,14 +93,19 @@ adminSchema.statics.findActive = function() {
   return this.find({ isActive: true });
 };
 
-// Static method to create default admin
+// Static method to create default admin (requires DEFAULT_ADMIN_PASSWORD in env)
 adminSchema.statics.createDefaultAdmin = async function() {
-  const defaultAdmin = await this.findOne({ email: 'admin@gaonzaika.com' });
+  const email = (process.env.DEFAULT_ADMIN_EMAIL || 'admin@gaonzaika.com').toLowerCase();
+  const defaultAdmin = await this.findOne({ email });
   if (!defaultAdmin) {
+    if (!process.env.DEFAULT_ADMIN_PASSWORD) {
+      console.warn('[SECURITY] No default admin created: set DEFAULT_ADMIN_PASSWORD in env if bootstrapping.');
+      return;
+    }
     await this.create({
       name: 'Super Admin',
-      email: 'admin@gaonzaika.com',
-      password: 'Khushal@2003',
+      email,
+      password: process.env.DEFAULT_ADMIN_PASSWORD,
       role: 'super_admin',
       permissions: ['read', 'write', 'delete', 'manage_users', 'manage_restaurants', 'manage_orders', 'view_analytics']
     });

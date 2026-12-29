@@ -150,20 +150,6 @@ router.patch('/favourites', verifyToken, async (req, res) => {
   }
 });
 
-// Get customer favourites
-router.get('/favourites', verifyToken, async (req, res) => {
-  try {
-    const customer = await Customer.findById(req.user.id).populate('preferences.favoriteRestaurants');
-    if (!customer) {
-      return res.status(404).json({ success: false, message: 'Customer not found' });
-    }
-    res.json({ success: true, favoriteRestaurants: customer.preferences.favoriteRestaurants });
-  } catch (error) {
-    console.error('Error fetching favourites:', error);
-    res.status(500).json({ success: false, message: 'Server error' });
-  }
-});
-
 // ─── NOTIFICATION ROUTES ───────────────────────────────────────────────────
 
 // Get user notifications

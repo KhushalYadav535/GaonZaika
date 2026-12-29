@@ -11,6 +11,11 @@ const offerSchema = new mongoose.Schema({
     required: true,
     trim: true
   },
+  code: {
+    type: String,
+    trim: true,
+    default: null
+  },
   type: {
     type: String,
     enum: ['percentage', 'flat', 'free_delivery', 'bogo', 'buy_2_get_1', 'free_item', 'custom'],

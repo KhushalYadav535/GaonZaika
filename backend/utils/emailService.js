@@ -9,35 +9,39 @@ if (!process.env.SENDGRID_API_KEY) {
   console.log('✅ SendGrid API key configured');
 }
 
-// Create nodemailer transporter as fallback
+// Create nodemailer transporter as fallback (credentials must come from env)
 const createTransporter = () => {
+  if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
+    throw new Error('EMAIL_USER and EMAIL_PASS environment variables are required for SMTP');
+  }
   return nodemailer.createTransport({
     host: process.env.EMAIL_HOST || 'smtp.gmail.com',
-    port: process.env.EMAIL_PORT || 587,
+    port: parseInt(process.env.EMAIL_PORT, 10) || 587,
     secure: false, // true for 465, false for other ports
     auth: {
-      user: process.env.EMAIL_USER || 'gaonzaika@gmail.com',
-      pass: process.env.EMAIL_PASS || 'zxyfzrzpgzqkcqul',
+      user: process.env.EMAIL_USER,
+      pass: process.env.EMAIL_PASS,
     },
   });
 };
 
 // Send email using SendGrid (primary) with nodemailer fallback
 const sendEmail = async (emailData) => {
+  const fromAddr = emailData.from || process.env.EMAIL_USER || 'gaonzaika@gmail.com';
+  const mailPayload = {
+    from: fromAddr,
+    to: emailData.to,
+    subject: emailData.subject,
+    ...(emailData.text ? { text: emailData.text } : {}),
+    ...(emailData.html ? { html: emailData.html } : {}),
+  };
+
   // Check if SendGrid API key is available
   if (!process.env.SENDGRID_API_KEY) {
     console.warn('⚠️ SendGrid API key not available, trying nodemailer only');
-    // Try nodemailer directly
     try {
       const transporter = createTransporter();
-      const mailOptions = {
-        from: emailData.from,
-        to: emailData.to,
-        subject: emailData.subject,
-        html: emailData.html
-      };
-      
-      const info = await transporter.sendMail(mailOptions);
+      const info = await transporter.sendMail(mailPayload);
       console.log('Email sent successfully via nodemailer:', info.messageId);
       return true;
     } catch (nodemailerError) {
@@ -47,41 +51,28 @@ const sendEmail = async (emailData) => {
   }
 
   try {
-    // Try SendGrid first
     console.log('Attempting to send email via SendGrid...');
-    await sgMail.send(emailData);
+    await sgMail.send(mailPayload);
     console.log('Email sent successfully via SendGrid');
     return true;
   } catch (sendGridError) {
     console.error('SendGrid failed, trying nodemailer fallback:', sendGridError.message);
-    
-    // Only try nodemailer if SendGrid fails due to API issues, not rate limits
+
     if (sendGridError.response && sendGridError.response.statusCode === 429) {
       console.error('SendGrid rate limit exceeded, skipping nodemailer fallback');
       return false;
     }
-    
+
     try {
-      // Fallback to nodemailer
       const transporter = createTransporter();
-      const mailOptions = {
-        from: emailData.from,
-        to: emailData.to,
-        subject: emailData.subject,
-        html: emailData.html
-      };
-      
-      const info = await transporter.sendMail(mailOptions);
+      const info = await transporter.sendMail(mailPayload);
       console.log('Email sent successfully via nodemailer fallback:', info.messageId);
       return true;
     } catch (nodemailerError) {
       console.error('Both SendGrid and nodemailer failed:', nodemailerError.message);
-      
-      // Check if it's a Gmail rate limit error
       if (nodemailerError.code === 'EENVELOPE' && nodemailerError.responseCode === 550) {
         console.error('Gmail daily sending limit exceeded. Please try again tomorrow or use SendGrid.');
       }
-      
       return false;
     }
   }

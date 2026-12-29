@@ -3,6 +3,15 @@ const router = express.Router();
 const pushNotificationService = require('../services/pushNotificationService');
 const { verifyToken } = require('../middleware/auth');
 const emailService = require('../utils/emailService');
+const rateLimit = require('express-rate-limit');
+
+const contactAdminLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  message: { success: false, message: 'Too many messages sent. Please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 
 // Save push token for a user
 router.post('/save-token', verifyToken, async (req, res) => {
@@ -93,9 +102,12 @@ router.post('/send-test', verifyToken, async (req, res) => {
   }
 });
 
-// Send order status update notification
+// Send order status update notification (vendor, delivery, or admin only)
 router.post('/order-status-update', verifyToken, async (req, res) => {
   try {
+    if (!['vendor', 'delivery', 'admin', 'super_admin', 'moderator'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Not authorized to send order status notifications' });
+    }
     const { orderId, status, customerId, restaurantName } = req.body;
 
     if (!orderId || !status || !customerId) {
@@ -124,9 +136,12 @@ router.post('/order-status-update', verifyToken, async (req, res) => {
   }
 });
 
-// Send new order notification to vendor
+// Send new order notification to vendor (customer or admin only)
 router.post('/new-order-vendor', verifyToken, async (req, res) => {
   try {
+    if (!['customer', 'admin', 'super_admin', 'moderator'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Not authorized to send vendor order notifications' });
+    }
     const { orderId, vendorId, customerName, totalAmount } = req.body;
 
     if (!orderId || !vendorId || !customerName || !totalAmount) {
@@ -155,9 +170,12 @@ router.post('/new-order-vendor', verifyToken, async (req, res) => {
   }
 });
 
-// Send delivery update notification
+// Send delivery update notification (delivery, vendor, or admin only)
 router.post('/delivery-update', verifyToken, async (req, res) => {
   try {
+    if (!['delivery', 'vendor', 'admin', 'super_admin', 'moderator'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Not authorized to send delivery notifications' });
+    }
     const { orderId, status, customerId, estimatedTime } = req.body;
 
     if (!orderId || !status || !customerId) {
@@ -195,8 +213,8 @@ router.post('/promotional', verifyToken, async (req, res) => {
       return res.status(400).json({ message: 'Title and body are required' });
     }
 
-    // Check if user is admin
-    if (req.user.role !== 'admin') {
+    // Check if user is admin or super_admin
+    if (!['admin', 'super_admin'].includes(req.user.role)) {
       return res.status(403).json({ message: 'Only admins can send promotional notifications' });
     }
 
@@ -261,8 +279,8 @@ router.delete('/remove-token', verifyToken, async (req, res) => {
   }
 });
 
-// Contact Admin endpoint
-router.post('/contact-admin', async (req, res) => {
+// Contact Admin endpoint (rate-limited)
+router.post('/contact-admin', contactAdminLimiter, async (req, res) => {
   try {
     const { name, email, subject, message, role } = req.body;
     if (!name || !email || !subject || !message) {
@@ -270,6 +288,27 @@ router.post('/contact-admin', async (req, res) => {
     }
     const mailSubject = `[Contact Admin] ${role ? `[${role}] ` : ''}${subject}`;
     const mailBody = `Name: ${name}\nEmail: ${email}\nRole: ${role || 'N/A'}\n\nMessage:\n${message}`;
+    // Persist in SupportTicket so it appears live inside the Admin Panel Support Inbox
+    try {
+      const SupportTicket = require('../models/SupportTicket');
+      const lowered = String(subject + ' ' + message).toLowerCase();
+      const ticketType = /complaint|issue|late|missing|refund|wrong|bad/.test(lowered)
+        ? 'Complaint'
+        : /feedback|suggest|love|great/.test(lowered)
+          ? 'Feedback'
+          : 'Support';
+      await SupportTicket.create({
+        name: String(name).trim(),
+        email: String(email).trim(),
+        role: role ? String(role).trim() : 'customer',
+        type: ticketType,
+        subject: String(subject).trim(),
+        message: String(message).trim(),
+        source: 'app_contact',
+      });
+    } catch (ticketErr) {
+      console.error('Warning: failed to persist support ticket:', ticketErr.message);
+    }
     await emailService.sendEmail({
       to: 'gaonzaika@gmail.com',
       subject: mailSubject,

@@ -1,9 +1,12 @@
+require('dotenv').config();
+const MONGODB_URI = process.env.MONGODB_URI;
+if (!MONGODB_URI) { console.error('MONGODB_URI environment variable is required'); process.exit(1); }
 const mongoose = require('mongoose');
 const Order = require('./models/Order');
 
 async function updateOrderStatus() {
   try {
-    await mongoose.connect('mongodb+srv://infoniict3:u3LxBHUbcVwNJhG2@gaonzaika.azbxae5.mongodb.net/');
+    await mongoose.connect(MONGODB_URI);
     console.log('Connected to MongoDB');
     
     // Find an order in "Order Placed" status

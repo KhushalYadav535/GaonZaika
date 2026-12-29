@@ -147,6 +147,11 @@ const deliveryPersonSchema = new mongoose.Schema({
     type: String,
     enum: ['pending', 'approved', 'rejected'],
     default: 'pending'
+  },
+  zoneId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Zone',
+    default: null
   }
 }, {
   timestamps: true
@@ -157,6 +162,7 @@ deliveryPersonSchema.index({ email: 1 });
 deliveryPersonSchema.index({ phone: 1 });
 deliveryPersonSchema.index({ isActive: 1 });
 deliveryPersonSchema.index({ isAvailable: 1 });
+deliveryPersonSchema.index({ zoneId: 1 });
 deliveryPersonSchema.index({ currentLocation: '2dsphere' });
 
 // Pre-save middleware to hash password and PIN

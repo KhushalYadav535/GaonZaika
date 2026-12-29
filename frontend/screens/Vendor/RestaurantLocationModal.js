@@ -1,31 +1,31 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  View, 
-  Text, 
-  Modal, 
-  TextInput, 
-  TouchableOpacity, 
-  StyleSheet, 
-  Alert, 
+import {
+  View,
+  Text,
+  Modal,
+  TextInput,
+  TouchableOpacity,
+  StyleSheet,
+  Alert,
   ScrollView,
   ActivityIndicator,
-  Dimensions
+  Platform,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
-import { 
-  getVendorLocation, 
-  getCoordinatesFromAddress, 
-  validateCoordinates, 
-  formatCoordinates 
+import {
+  getVendorLocation,
+  getCoordinatesFromAddress,
+  validateCoordinates,
+  formatCoordinates,
 } from '../../services/locationService';
-
-const { width } = Dimensions.get('window');
+import { theme } from '../../utils/theme';
 
 const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
   const [loading, setLoading] = useState(false);
   const [locationMethod, setLocationMethod] = useState('gps'); // 'gps', 'manual', 'search'
-  
+
   // Location data
   const [latitude, setLatitude] = useState('');
   const [longitude, setLongitude] = useState('');
@@ -34,14 +34,13 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
   const [city, setCity] = useState('');
   const [state, setState] = useState('');
   const [pincode, setPincode] = useState('');
-  
+
   // Search
   const [searchAddress, setSearchAddress] = useState('');
   const [searching, setSearching] = useState(false);
 
   useEffect(() => {
     if (visible) {
-      // Reset form when modal opens
       resetForm();
     }
   }, [visible]);
@@ -62,17 +61,14 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
     try {
       setLoading(true);
       setLocationMethod('gps');
-      
+
       const location = await getVendorLocation();
-      
+
       if (location) {
         setLatitude(location.latitude.toString());
         setLongitude(location.longitude.toString());
         setAddress(location.address);
-        
-        // Try to parse address components
         parseAddress(location.address);
-        
         Alert.alert('Success', 'Location captured successfully!');
       } else {
         Alert.alert('Error', 'Failed to get current location. Please try again or use manual input.');
@@ -94,18 +90,15 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
     try {
       setSearching(true);
       setLocationMethod('search');
-      
+
       const location = await getCoordinatesFromAddress(searchAddress);
-      
+
       if (location) {
         setLatitude(location.latitude.toString());
         setLongitude(location.longitude.toString());
         setAddress(location.address);
         setSearchAddress(location.address);
-        
-        // Try to parse address components
         parseAddress(location.address);
-        
         Alert.alert('Success', 'Address found and coordinates set!');
       } else {
         Alert.alert('Error', 'Address not found. Please try a different address.');
@@ -119,16 +112,14 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
   };
 
   const parseAddress = (fullAddress) => {
-    // Simple address parsing - in production, you might want to use a more sophisticated parser
-    const parts = fullAddress.split(',').map(part => part.trim());
-    
+    const parts = fullAddress.split(',').map((part) => part.trim());
+
     if (parts.length >= 3) {
       setStreet(parts[0] || '');
       setCity(parts[1] || '');
       setState(parts[2] || '');
-      
-      // Try to find pincode (usually last part with numbers)
-      const pincodePart = parts.find(part => /^\d{6}$/.test(part));
+
+      const pincodePart = parts.find((part) => /^\d{6}$/.test(part));
       if (pincodePart) {
         setPincode(pincodePart);
       }
@@ -143,7 +134,7 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
 
     const lat = parseFloat(latitude);
     const lng = parseFloat(longitude);
-    
+
     if (!validateCoordinates(lat, lng)) {
       Alert.alert('Error', 'Please enter valid coordinates');
       return false;
@@ -169,7 +160,7 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
       street: street.trim(),
       city: city.trim(),
       state: state.trim(),
-      pincode: pincode.trim()
+      pincode: pincode.trim(),
     };
 
     onSave(locationData);
@@ -177,25 +168,30 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
   };
 
   const renderGPSMethod = () => (
-    <View style={styles.methodContainer}>
+    <View style={styles.methodCard}>
       <View style={styles.methodHeader}>
-        <MaterialIcons name="gps-fixed" size={24} color="#FF9800" />
-        <Text style={styles.methodTitle}>Use Current Location</Text>
+        <View style={styles.methodIconCircle}>
+          <MaterialIcons name="gps-fixed" size={20} color={theme.colors.partnerPrimaryDark} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.methodTitle}>Use Current Location</Text>
+          <Text style={styles.methodDescription}>
+            Automatically capture your restaurant's live GPS pin
+          </Text>
+        </View>
       </View>
-      <Text style={styles.methodDescription}>
-        Automatically capture your restaurant's current GPS location
-      </Text>
-      <TouchableOpacity 
-        style={styles.actionButton} 
+      <TouchableOpacity
+        style={styles.actionButton}
         onPress={getCurrentLocation}
         disabled={loading}
+        activeOpacity={0.85}
       >
         {loading ? (
-          <ActivityIndicator color="white" />
+          <ActivityIndicator color="#FFFFFF" />
         ) : (
           <>
-            <MaterialIcons name="my-location" size={20} color="white" />
-            <Text style={styles.actionButtonText}>Get Current Location</Text>
+            <MaterialIcons name="my-location" size={19} color="#FFFFFF" />
+            <Text style={styles.actionButtonText}>Capture Current GPS</Text>
           </>
         )}
       </TouchableOpacity>
@@ -203,32 +199,38 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
   );
 
   const renderSearchMethod = () => (
-    <View style={styles.methodContainer}>
+    <View style={styles.methodCard}>
       <View style={styles.methodHeader}>
-        <MaterialIcons name="search" size={24} color="#FF9800" />
-        <Text style={styles.methodTitle}>Search by Address</Text>
+        <View style={styles.methodIconCircle}>
+          <MaterialIcons name="search" size={20} color={theme.colors.partnerPrimaryDark} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.methodTitle}>Search by Address</Text>
+          <Text style={styles.methodDescription}>
+            Look up your address and auto-fill coordinates
+          </Text>
+        </View>
       </View>
-      <Text style={styles.methodDescription}>
-        Search for your restaurant address and get coordinates automatically
-      </Text>
       <TextInput
         style={styles.searchInput}
         value={searchAddress}
         onChangeText={setSearchAddress}
-        placeholder="Enter restaurant address..."
+        placeholder="Enter restaurant street, landmark, or city..."
+        placeholderTextColor={theme.colors.textTertiary}
         multiline
       />
-      <TouchableOpacity 
-        style={styles.actionButton} 
+      <TouchableOpacity
+        style={styles.actionButton}
         onPress={searchByAddress}
         disabled={searching}
+        activeOpacity={0.85}
       >
         {searching ? (
-          <ActivityIndicator color="white" />
+          <ActivityIndicator color="#FFFFFF" />
         ) : (
           <>
-            <MaterialIcons name="search" size={20} color="white" />
-            <Text style={styles.actionButtonText}>Search Address</Text>
+            <MaterialIcons name="search" size={19} color="#FFFFFF" />
+            <Text style={styles.actionButtonText}>Find Address</Text>
           </>
         )}
       </TouchableOpacity>
@@ -236,15 +238,19 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
   );
 
   const renderManualMethod = () => (
-    <View style={styles.methodContainer}>
+    <View style={styles.methodCard}>
       <View style={styles.methodHeader}>
-        <MaterialIcons name="edit-location" size={24} color="#FF9800" />
-        <Text style={styles.methodTitle}>Manual Input</Text>
+        <View style={styles.methodIconCircle}>
+          <MaterialIcons name="edit-location" size={20} color={theme.colors.partnerPrimaryDark} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.methodTitle}>Manual Coordinates</Text>
+          <Text style={styles.methodDescription}>
+            Enter exact latitude and longitude values
+          </Text>
+        </View>
       </View>
-      <Text style={styles.methodDescription}>
-        Manually enter coordinates and address details
-      </Text>
-      
+
       <View style={styles.coordinatesContainer}>
         <View style={styles.coordinateInput}>
           <Text style={styles.inputLabel}>Latitude</Text>
@@ -253,6 +259,7 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
             value={latitude}
             onChangeText={setLatitude}
             placeholder="e.g., 19.0760"
+            placeholderTextColor={theme.colors.textTertiary}
             keyboardType="numeric"
           />
         </View>
@@ -263,6 +270,7 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
             value={longitude}
             onChangeText={setLongitude}
             placeholder="e.g., 72.8777"
+            placeholderTextColor={theme.colors.textTertiary}
             keyboardType="numeric"
           />
         </View>
@@ -272,38 +280,74 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.overlay}>
-        <View style={styles.content}>
+      <KeyboardAvoidingView
+        style={styles.overlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <View style={styles.sheet}>
+          <View style={styles.handle} />
+
           <View style={styles.header}>
-            <Text style={styles.title}>Set Restaurant Location</Text>
-            <TouchableOpacity onPress={onClose} style={styles.closeButton}>
-              <MaterialIcons name="close" size={24} color="#666" />
+            <View style={styles.headerIcon}>
+              <MaterialIcons name="storefront" size={22} color={theme.colors.partnerPrimaryDark} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.title}>Restaurant Location</Text>
+              <Text style={styles.subtitle}>Helps riders locate your kitchen quickly</Text>
+            </View>
+            <TouchableOpacity onPress={onClose} style={styles.closeButton} activeOpacity={0.75}>
+              <MaterialIcons name="close" size={22} color={theme.colors.textSecondary} />
             </TouchableOpacity>
           </View>
 
-          <ScrollView style={styles.scrollContent} showsVerticalScrollIndicator={false}>
+          <ScrollView
+            style={styles.scrollContent}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
             {/* Method Selection */}
             <View style={styles.methodSelection}>
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={[styles.methodTab, locationMethod === 'gps' && styles.activeTab]}
                 onPress={() => setLocationMethod('gps')}
+                activeOpacity={0.8}
               >
-                <MaterialIcons name="gps-fixed" size={20} color={locationMethod === 'gps' ? '#FF9800' : '#666'} />
-                <Text style={[styles.methodTabText, locationMethod === 'gps' && styles.activeTabText]}>GPS</Text>
+                <MaterialIcons
+                  name="gps-fixed"
+                  size={17}
+                  color={locationMethod === 'gps' ? theme.colors.partnerPrimaryDark : theme.colors.textSecondary}
+                />
+                <Text style={[styles.methodTabText, locationMethod === 'gps' && styles.activeTabText]}>
+                  GPS
+                </Text>
               </TouchableOpacity>
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={[styles.methodTab, locationMethod === 'search' && styles.activeTab]}
                 onPress={() => setLocationMethod('search')}
+                activeOpacity={0.8}
               >
-                <MaterialIcons name="search" size={20} color={locationMethod === 'search' ? '#FF9800' : '#666'} />
-                <Text style={[styles.methodTabText, locationMethod === 'search' && styles.activeTabText]}>Search</Text>
+                <MaterialIcons
+                  name="search"
+                  size={17}
+                  color={locationMethod === 'search' ? theme.colors.partnerPrimaryDark : theme.colors.textSecondary}
+                />
+                <Text style={[styles.methodTabText, locationMethod === 'search' && styles.activeTabText]}>
+                  Search
+                </Text>
               </TouchableOpacity>
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={[styles.methodTab, locationMethod === 'manual' && styles.activeTab]}
                 onPress={() => setLocationMethod('manual')}
+                activeOpacity={0.8}
               >
-                <MaterialIcons name="edit-location" size={20} color={locationMethod === 'manual' ? '#FF9800' : '#666'} />
-                <Text style={[styles.methodTabText, locationMethod === 'manual' && styles.activeTabText]}>Manual</Text>
+                <MaterialIcons
+                  name="edit-location"
+                  size={17}
+                  color={locationMethod === 'manual' ? theme.colors.partnerPrimaryDark : theme.colors.textSecondary}
+                />
+                <Text style={[styles.methodTabText, locationMethod === 'manual' && styles.activeTabText]}>
+                  Manual
+                </Text>
               </TouchableOpacity>
             </View>
 
@@ -315,39 +359,44 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
             {/* Address Details */}
             <View style={styles.addressSection}>
               <Text style={styles.sectionTitle}>Restaurant Address</Text>
-              
+
               <TextInput
-                style={styles.input}
+                style={[styles.input, { minHeight: 68, textAlignVertical: 'top' }]}
                 value={address}
                 onChangeText={setAddress}
                 placeholder="Full restaurant address"
+                placeholderTextColor={theme.colors.textTertiary}
                 multiline
               />
-              
+
               <View style={styles.addressGrid}>
                 <TextInput
                   style={[styles.input, styles.halfInput]}
                   value={street}
                   onChangeText={setStreet}
                   placeholder="Street address"
+                  placeholderTextColor={theme.colors.textTertiary}
                 />
                 <TextInput
                   style={[styles.input, styles.halfInput]}
                   value={city}
                   onChangeText={setCity}
                   placeholder="City"
+                  placeholderTextColor={theme.colors.textTertiary}
                 />
                 <TextInput
                   style={[styles.input, styles.halfInput]}
                   value={state}
                   onChangeText={setState}
                   placeholder="State"
+                  placeholderTextColor={theme.colors.textTertiary}
                 />
                 <TextInput
                   style={[styles.input, styles.halfInput]}
                   value={pincode}
                   onChangeText={setPincode}
                   placeholder="Pincode"
+                  placeholderTextColor={theme.colors.textTertiary}
                   keyboardType="numeric"
                 />
               </View>
@@ -356,9 +405,9 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
             {/* Current Coordinates Display */}
             {(latitude || longitude) && (
               <View style={styles.coordinatesDisplay}>
-                <Text style={styles.sectionTitle}>Current Coordinates</Text>
+                <Text style={styles.sectionTitle}>Captured Coordinates</Text>
                 <View style={styles.coordinatesBox}>
-                  <MaterialIcons name="location-on" size={20} color="#FF9800" />
+                  <MaterialIcons name="location-on" size={20} color={theme.colors.partnerReady} />
                   <Text style={styles.coordinatesText}>
                     {formatCoordinates(parseFloat(latitude) || 0, parseFloat(longitude) || 0)}
                   </Text>
@@ -369,15 +418,16 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
 
           {/* Action Buttons */}
           <View style={styles.actions}>
-            <TouchableOpacity onPress={onClose} style={[styles.button, styles.cancelButton]}>
+            <TouchableOpacity onPress={onClose} style={styles.cancelButton} activeOpacity={0.8}>
               <Text style={styles.cancelButtonText}>Cancel</Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={handleSave} style={[styles.button, styles.saveButton]}>
+            <TouchableOpacity onPress={handleSave} style={styles.saveButton} activeOpacity={0.85}>
+              <MaterialIcons name="check" size={18} color="#FFFFFF" />
               <Text style={styles.saveButtonText}>Save Location</Text>
             </TouchableOpacity>
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };
@@ -385,42 +435,73 @@ const RestaurantLocationModal = ({ visible, onClose, onSave, vendorId }) => {
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    alignItems: 'center'
+    backgroundColor: 'rgba(15, 23, 42, 0.35)',
+    justifyContent: 'flex-end',
   },
-  content: {
-    backgroundColor: 'white',
-    borderRadius: 20,
-    width: width * 0.9,
+  sheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     maxHeight: '90%',
-    padding: 0
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderColor: theme.colors.partnerBorder,
+  },
+  handle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#D5DBE3',
+    alignSelf: 'center',
+    marginBottom: 12,
   },
   header: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    padding: 20,
+    paddingHorizontal: 20,
+    paddingBottom: 14,
     borderBottomWidth: 1,
-    borderBottomColor: '#eee'
+    borderBottomColor: '#F1F3F6',
+  },
+  headerIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: theme.colors.partnerPrimaryLight,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 12,
   },
   title: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#333'
+    fontSize: 19,
+    fontWeight: '800',
+    color: theme.colors.text,
+  },
+  subtitle: {
+    fontSize: 12.5,
+    color: theme.colors.textSecondary,
+    marginTop: 1,
   },
   closeButton: {
-    padding: 5
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: theme.colors.partnerCanvas,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   scrollContent: {
-    padding: 20
+    paddingHorizontal: 20,
+    paddingTop: 16,
   },
   methodSelection: {
     flexDirection: 'row',
-    marginBottom: 20,
-    backgroundColor: '#f5f5f5',
-    borderRadius: 10,
-    padding: 5
+    marginBottom: 16,
+    backgroundColor: theme.colors.partnerCanvas,
+    borderRadius: 12,
+    padding: 4,
+    borderWidth: 1,
+    borderColor: theme.colors.partnerBorder,
   },
   methodTab: {
     flex: 1,
@@ -428,154 +509,187 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 10,
-    borderRadius: 8
+    borderRadius: 9,
+    gap: 5,
   },
   activeTab: {
-    backgroundColor: 'white',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3
+    backgroundColor: '#FFFFFF',
+    ...theme.shadow.sm,
   },
   methodTabText: {
-    marginLeft: 5,
-    fontSize: 14,
-    color: '#666'
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: theme.colors.textSecondary,
   },
   activeTabText: {
-    color: '#FF9800',
-    fontWeight: '600'
+    color: theme.colors.partnerPrimaryDark,
+    fontWeight: '800',
   },
-  methodContainer: {
-    marginBottom: 20
+  methodCard: {
+    backgroundColor: theme.colors.partnerCanvas,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: theme.colors.partnerBorder,
+    padding: 14,
+    marginBottom: 16,
   },
   methodHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 8
+    marginBottom: 12,
+    gap: 10,
+  },
+  methodIconCircle: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: theme.colors.partnerPrimaryLight,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   methodTitle: {
-    fontSize: 16,
-    fontWeight: '600',
-    marginLeft: 8,
-    color: '#333'
+    fontSize: 15,
+    fontWeight: '800',
+    color: theme.colors.text,
   },
   methodDescription: {
-    fontSize: 14,
-    color: '#666',
-    marginBottom: 15,
-    lineHeight: 20
+    fontSize: 12.5,
+    color: theme.colors.textSecondary,
+    marginTop: 2,
   },
   actionButton: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#FF9800',
-    paddingVertical: 12,
-    paddingHorizontal: 20,
-    borderRadius: 8
+    backgroundColor: theme.colors.partnerPrimary,
+    paddingVertical: 13,
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    gap: 7,
   },
   actionButtonText: {
-    color: 'white',
-    fontWeight: '600',
-    marginLeft: 8
+    color: '#FFFFFF',
+    fontWeight: '800',
+    fontSize: 14,
   },
   searchInput: {
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#ddd',
-    borderRadius: 8,
+    borderColor: theme.colors.partnerBorder,
+    borderRadius: 12,
     padding: 12,
-    marginBottom: 15,
+    marginBottom: 12,
     fontSize: 14,
-    minHeight: 60,
-    textAlignVertical: 'top'
+    color: theme.colors.text,
+    minHeight: 56,
+    textAlignVertical: 'top',
   },
   coordinatesContainer: {
     flexDirection: 'row',
-    justifyContent: 'space-between'
+    gap: 10,
   },
   coordinateInput: {
     flex: 1,
-    marginHorizontal: 5
   },
   inputLabel: {
     fontSize: 12,
-    color: '#666',
-    marginBottom: 5
+    fontWeight: '700',
+    color: theme.colors.textSecondary,
+    marginBottom: 5,
   },
   addressSection: {
-    marginTop: 20
+    marginTop: 4,
   },
   sectionTitle: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#333',
-    marginBottom: 10
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: theme.colors.text,
+    marginBottom: 10,
   },
   input: {
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#ddd',
-    borderRadius: 8,
-    padding: 12,
+    borderColor: theme.colors.partnerBorder,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
     marginBottom: 10,
-    fontSize: 14
+    fontSize: 14,
+    fontWeight: '500',
+    color: theme.colors.text,
   },
   addressGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    justifyContent: 'space-between'
+    justifyContent: 'space-between',
   },
   halfInput: {
-    width: '48%'
+    width: '48.5%',
   },
   coordinatesDisplay: {
-    marginTop: 20
+    marginTop: 8,
+    marginBottom: 16,
   },
   coordinatesBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#f8f9fa',
-    padding: 15,
-    borderRadius: 8,
+    backgroundColor: theme.colors.partnerReadyLight,
+    padding: 13,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#e9ecef'
+    borderColor: '#C6F0D6',
+    gap: 8,
   },
   coordinatesText: {
-    marginLeft: 8,
-    fontSize: 14,
-    fontFamily: 'monospace',
-    color: '#495057'
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: theme.colors.partnerReady,
+    fontVariant: ['tabular-nums'],
   },
   actions: {
     flexDirection: 'row',
-    padding: 20,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: Platform.OS === 'ios' ? 30 : 20,
     borderTopWidth: 1,
-    borderTopColor: '#eee'
-  },
-  button: {
-    flex: 1,
-    paddingVertical: 12,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginHorizontal: 5
+    borderTopColor: '#F1F3F6',
+    gap: 12,
   },
   cancelButton: {
-    backgroundColor: '#f8f9fa',
+    flex: 1,
+    height: 50,
+    borderRadius: 14,
+    backgroundColor: theme.colors.partnerCanvas,
     borderWidth: 1,
-    borderColor: '#dee2e6'
+    borderColor: theme.colors.partnerBorder,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   cancelButtonText: {
-    color: '#6c757d',
-    fontWeight: '600'
+    color: theme.colors.textSecondary,
+    fontWeight: '700',
+    fontSize: 15,
   },
   saveButton: {
-    backgroundColor: '#FF9800'
+    flex: 1.6,
+    height: 50,
+    borderRadius: 14,
+    backgroundColor: theme.colors.partnerPrimary,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+    shadowColor: theme.colors.partnerPrimary,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    elevation: 3,
   },
   saveButtonText: {
-    color: 'white',
-    fontWeight: '600'
-  }
+    color: '#FFFFFF',
+    fontWeight: '800',
+    fontSize: 15,
+  },
 });
 
-export default RestaurantLocationModal; 
+export default RestaurantLocationModal;

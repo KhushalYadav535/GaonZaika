@@ -5,16 +5,18 @@ import {
   StyleSheet,
   FlatList,
   TouchableOpacity,
-  Image,
-  ScrollView,
   TextInput,
   Animated,
   ActivityIndicator,
+  StatusBar,
 } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Image } from 'expo-image';
 import { MaterialIcons } from '@expo/vector-icons';
 import { theme } from '../../utils/theme';
 import foodService from '../../services/foodService';
+
+const QUICK_SUGGESTIONS = ['Biryani', 'Paneer', 'Pizza', 'Momos', 'Thali', 'Dosa'];
 
 const FoodBrowseScreen = ({ navigation }) => {
   const [foodCategories, setFoodCategories] = useState([]);
@@ -25,22 +27,21 @@ const FoodBrowseScreen = ({ navigation }) => {
   const [filteredDishes, setFilteredDishes] = useState([]);
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
-  const slideAnim = useRef(new Animated.Value(20)).current;
+  const slideAnim = useRef(new Animated.Value(16)).current;
 
   useEffect(() => {
     fetchFoodCategories();
     fetchPopularDishes();
-    
-    // Animate in
+
     Animated.parallel([
       Animated.timing(fadeAnim, {
         toValue: 1,
-        duration: 600,
+        duration: 450,
         useNativeDriver: true,
       }),
       Animated.timing(slideAnim, {
         toValue: 0,
-        duration: 600,
+        duration: 450,
         useNativeDriver: true,
       }),
     ]).start();
@@ -54,7 +55,6 @@ const FoodBrowseScreen = ({ navigation }) => {
       }
     } catch (error) {
       console.error('Error fetching food categories:', error);
-      // Fallback categories
       setFoodCategories(['All', 'Starters', 'Main Course', 'Desserts', 'Beverages', 'Breads']);
     }
   };
@@ -78,17 +78,16 @@ const FoodBrowseScreen = ({ navigation }) => {
   const filterDishes = () => {
     let filtered = popularDishes;
 
-    // Filter by category
     if (selectedCategory !== 'All') {
       filtered = filtered.filter(dish => dish.category === selectedCategory);
     }
 
-    // Filter by search query
     if (searchQuery.trim()) {
       const query = searchQuery.toLowerCase().trim();
-      filtered = filtered.filter(dish =>
-        dish.name.toLowerCase().includes(query) ||
-        (dish.description && dish.description.toLowerCase().includes(query))
+      filtered = filtered.filter(
+        dish =>
+          dish.name.toLowerCase().includes(query) ||
+          (dish.description && dish.description.toLowerCase().includes(query))
       );
     }
 
@@ -99,103 +98,151 @@ const FoodBrowseScreen = ({ navigation }) => {
     filterDishes();
   }, [selectedCategory, searchQuery, popularDishes]);
 
-  const renderFoodItem = ({ item }) => (
-    <TouchableOpacity
-      style={styles.foodCard}
-      onPress={() =>
-        navigation.navigate('FoodSearchResults', {
-          dishName: item.name,
-          category: item.category,
-          image: item.image,
-        })
-      }
-      activeOpacity={0.7}
-    >
-      <LinearGradient
-        colors={[theme.colors.primary, '#FF8C42']}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={styles.foodImageWrapper}
-      >
-        {item.image ? (
-          <Image source={{ uri: item.image }} style={styles.foodImage} />
-        ) : (
-          <MaterialIcons name="fastfood" size={50} color="white" />
-        )}
-      </LinearGradient>
+  const renderFoodItem = ({ item }) => {
+    const ratingVal = item.rating ? Number(item.rating).toFixed(1) : null;
+    const deliveryLabel = item.deliveryTime ? `${item.deliveryTime}m` : '25-30m';
 
-      <View style={styles.foodInfo}>
-        <Text style={styles.foodName} numberOfLines={2}>
-          {item.name}
-        </Text>
-        <Text style={styles.foodCategory}>{item.category}</Text>
-        <View style={styles.foodStats}>
-          <View style={styles.priceTag}>
-            <Text style={styles.priceText}>₹{item.minPrice || 100}</Text>
+    return (
+      <TouchableOpacity
+        style={styles.foodCard}
+        onPress={() =>
+          navigation.navigate('FoodSearchResults', {
+            dishName: item.name,
+            category: item.category,
+            image: item.image,
+          })
+        }
+        activeOpacity={0.88}
+      >
+        <View style={styles.foodImageWrapper}>
+          {item.image ? (
+            <Image
+              source={{ uri: item.image }}
+              style={styles.foodImage}
+              contentFit="cover"
+              transition={180}
+              cachePolicy="memory-disk"
+            />
+          ) : (
+            <View style={styles.foodImagePlaceholder}>
+              <MaterialIcons name="fastfood" size={38} color={theme.colors.primary} />
+            </View>
+          )}
+
+          {/* Delivery time chip */}
+          <View style={styles.etaChip}>
+            <MaterialIcons name="schedule" size={11} color={theme.colors.text} />
+            <Text style={styles.etaChipText}>{deliveryLabel}</Text>
           </View>
-          <View style={styles.restaurantCount}>
-            <MaterialIcons name="store" size={14} color="#FF5722" />
-            <Text style={styles.countText}>{item.restaurantCount || 5}+ restaurants</Text>
+
+          {/* Offer badge when present */}
+          {item.offer ? (
+            <View style={styles.offerBadge}>
+              <Text style={styles.offerBadgeText}>{item.offer}% OFF</Text>
+            </View>
+          ) : null}
+        </View>
+
+        <View style={styles.foodInfo}>
+          <View style={styles.nameRow}>
+            <Text style={styles.foodName} numberOfLines={2}>
+              {item.name}
+            </Text>
+          </View>
+
+          <View style={styles.metaRow}>
+            <Text style={styles.foodCategory} numberOfLines={1}>
+              {item.category}
+            </Text>
+            {ratingVal ? (
+              <View style={styles.ratingPill}>
+                <MaterialIcons name="star" size={11} color="#FFFFFF" />
+                <Text style={styles.ratingPillText}>{ratingVal}</Text>
+              </View>
+            ) : null}
+          </View>
+
+          <View style={styles.cardFooter}>
+            <View style={styles.priceTag}>
+              <Text style={styles.priceText}>₹{item.minPrice || 100}</Text>
+            </View>
+            <View style={styles.restaurantCount}>
+              <MaterialIcons name="storefront" size={13} color={theme.colors.primary} />
+              <Text style={styles.countText}>{item.restaurantCount || 5}+ kitchens</Text>
+            </View>
           </View>
         </View>
-      </View>
-    </TouchableOpacity>
-  );
+      </TouchableOpacity>
+    );
+  };
 
-  const renderCategoryChip = ({ item }) => (
-    <TouchableOpacity
-      style={[
-        styles.categoryChip,
-        selectedCategory === item && styles.selectedCategoryChip,
-      ]}
-      onPress={() => setSelectedCategory(item)}
-      activeOpacity={0.7}
-    >
-      <Text
-        style={[
-          styles.categoryChipText,
-          selectedCategory === item && styles.selectedCategoryChipText,
-        ]}
+  const renderCategoryChip = ({ item }) => {
+    const active = selectedCategory === item;
+    return (
+      <TouchableOpacity
+        style={[styles.categoryChip, active && styles.selectedCategoryChip]}
+        onPress={() => setSelectedCategory(item)}
+        activeOpacity={0.8}
       >
-        {item}
-      </Text>
-    </TouchableOpacity>
-  );
+        <Text
+          style={[
+            styles.categoryChipText,
+            active && styles.selectedCategoryChipText,
+          ]}
+        >
+          {item}
+        </Text>
+      </TouchableOpacity>
+    );
+  };
 
   return (
-    <View style={styles.container}>
-      {/* Header with Gradient */}
-      <LinearGradient
-        colors={[theme.colors.primary, '#FF6B35', '#FF8C42']}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={styles.headerGradient}
-      >
-        <View style={styles.headerContent}>
-          <View>
-            <Text style={styles.headerTitle}>🍽️ Browse Foods</Text>
-            <Text style={styles.headerSubtitle}>Discover dishes from top restaurants</Text>
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+
+      {/* Sticky White Search Header */}
+      <View style={styles.header}>
+        <View style={styles.headerTopRow}>
+          {navigation?.canGoBack?.() ? (
+            <TouchableOpacity
+              onPress={() => navigation.goBack()}
+              style={styles.backBtn}
+              activeOpacity={0.8}
+            >
+              <MaterialIcons name="arrow-back" size={22} color={theme.colors.text} />
+            </TouchableOpacity>
+          ) : null}
+          <View style={{ flex: 1 }}>
+            <Text style={styles.headerTitle}>Browse Dishes</Text>
+            <Text style={styles.headerSubtitle}>
+              Discover popular dishes from nearby kitchens
+            </Text>
           </View>
-          <MaterialIcons name="restaurant-menu" size={40} color="white" />
+          <View style={styles.headerIconTile}>
+            <MaterialIcons name="restaurant-menu" size={20} color={theme.colors.primary} />
+          </View>
         </View>
 
-        {/* Search Bar */}
         <View style={styles.searchContainer}>
-          <MaterialIcons name="search" size={20} color="#999" />
+          <MaterialIcons name="search" size={20} color={theme.colors.textTertiary} />
           <TextInput
             style={styles.searchInput}
-            placeholder="Search dishes..."
-            placeholderTextColor="#999"
+            placeholder="Search biryani, momos, paneer..."
+            placeholderTextColor={theme.colors.textTertiary}
             value={searchQuery}
             onChangeText={setSearchQuery}
+            returnKeyType="search"
           />
           {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <MaterialIcons name="close" size={20} color="#FF5722" />
+            <TouchableOpacity
+              onPress={() => setSearchQuery('')}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <MaterialIcons name="close" size={19} color={theme.colors.primary} />
             </TouchableOpacity>
           )}
         </View>
-      </LinearGradient>
+      </View>
 
       {/* Category Chips */}
       <Animated.View
@@ -213,259 +260,420 @@ const FoodBrowseScreen = ({ navigation }) => {
           showsHorizontalScrollIndicator={false}
           keyExtractor={(item) => item}
           renderItem={renderCategoryChip}
-          scrollEventThrottle={16}
+          contentContainerStyle={styles.categoryListContent}
         />
       </Animated.View>
 
       {/* Results Counter */}
-      {selectedCategory !== 'All' && (
-        <Animated.View
-          style={[
-            styles.resultsCounter,
-            {
-              opacity: fadeAnim,
-            },
-          ]}
-        >
+      {!loading && filteredDishes.length > 0 && (
+        <View style={styles.resultsCounter}>
           <Text style={styles.resultsText}>
-            📌 {selectedCategory} • Found {filteredDishes.length} dish
-            {filteredDishes.length !== 1 ? 'es' : ''}
+            {selectedCategory === 'All' ? 'Popular dishes' : selectedCategory} ·{' '}
+            <Text style={styles.resultsCountBold}>
+              {filteredDishes.length} dish{filteredDishes.length !== 1 ? 'es' : ''}
+            </Text>
           </Text>
-        </Animated.View>
+        </View>
       )}
 
       {/* Food Items Grid */}
       {loading ? (
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={theme.colors.primary} />
-          <Text style={styles.loadingText}>Loading delicious foods...</Text>
+          <Text style={styles.loadingText}>Loading delicious dishes...</Text>
         </View>
       ) : filteredDishes.length > 0 ? (
-        <Animated.View
-          style={[
-            styles.gridContainer,
-            {
-              opacity: fadeAnim,
-            },
-          ]}
-        >
+        <Animated.View style={[styles.gridContainer, { opacity: fadeAnim }]}>
           <FlatList
             data={filteredDishes}
             numColumns={2}
-            keyExtractor={(item) => item._id}
+            keyExtractor={(item) => String(item._id)}
             renderItem={renderFoodItem}
             columnWrapperStyle={styles.columnWrapper}
-            scrollEventThrottle={16}
+            contentContainerStyle={styles.gridContent}
+            showsVerticalScrollIndicator={false}
           />
         </Animated.View>
       ) : (
-        <View style={styles.emptyContainer}>
-          <MaterialIcons name="no-food" size={60} color="#ddd" />
-          <Text style={styles.emptyText}>No dishes found</Text>
-          <Text style={styles.emptySubtext}>Try searching for something else</Text>
+        <View style={styles.emptyWrap}>
+          <View style={styles.emptyCard}>
+            <View style={styles.emptyIconCircle}>
+              <MaterialIcons name="search-off" size={34} color={theme.colors.primary} />
+            </View>
+            <Text style={styles.emptyText}>No dishes found</Text>
+            <Text style={styles.emptySubtext}>
+              Try clearing your filter or explore one of these crowd favorites
+            </Text>
+
+            <View style={styles.suggestionRow}>
+              {QUICK_SUGGESTIONS.map((term) => (
+                <TouchableOpacity
+                  key={term}
+                  style={styles.suggestionPill}
+                  onPress={() => {
+                    setSelectedCategory('All');
+                    setSearchQuery(term);
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.suggestionText}>{term}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {(searchQuery.length > 0 || selectedCategory !== 'All') && (
+              <TouchableOpacity
+                style={styles.resetBtn}
+                onPress={() => {
+                  setSearchQuery('');
+                  setSelectedCategory('All');
+                }}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.resetBtnText}>Show All Dishes</Text>
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
       )}
-    </View>
+    </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#f5f5f5',
+    backgroundColor: theme.colors.canvas,
   },
-  headerGradient: {
-    paddingTop: 12,
+  header: {
+    backgroundColor: '#FFFFFF',
     paddingHorizontal: 16,
-    paddingBottom: 20,
-    borderBottomLeftRadius: 24,
-    borderBottomRightRadius: 24,
-    elevation: 4,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
+    paddingTop: 10,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EEF0F4',
   },
-  headerContent: {
+  headerTopRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 16,
+    gap: 12,
+    marginBottom: 12,
+  },
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: theme.colors.canvas,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   headerTitle: {
-    fontSize: 26,
-    fontWeight: '800',
-    color: 'white',
-    letterSpacing: 0.5,
+    fontSize: 20,
+    fontWeight: '900',
+    color: theme.colors.text,
+    letterSpacing: -0.3,
   },
   headerSubtitle: {
-    fontSize: 13,
-    color: 'rgba(255,255,255,0.8)',
-    marginTop: 4,
+    fontSize: 12,
+    color: theme.colors.textSecondary,
+    marginTop: 1,
+  },
+  headerIconTile: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: theme.colors.primaryLight,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   searchContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'white',
-    borderRadius: 12,
-    paddingHorizontal: 12,
+    backgroundColor: theme.colors.canvas,
+    borderRadius: theme.borderRadius.round,
+    borderWidth: 1,
+    borderColor: theme.colors.cardBorder,
+    paddingHorizontal: 14,
     paddingVertical: 10,
     gap: 8,
-    elevation: 3,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
   },
   searchInput: {
     flex: 1,
     fontSize: 14,
-    color: '#333',
-    fontWeight: '500',
+    color: theme.colors.text,
+    fontWeight: '600',
+    padding: 0,
   },
+
   categoryContainer: {
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    backgroundColor: 'white',
+    backgroundColor: '#FFFFFF',
+    paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
+    borderBottomColor: '#EEF0F4',
+  },
+  categoryListContent: {
+    paddingHorizontal: 16,
+    gap: 8,
   },
   categoryChip: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 15,
     paddingVertical: 8,
-    borderRadius: 20,
-    backgroundColor: '#f0f0f0',
-    marginRight: 10,
-    borderWidth: 1.5,
-    borderColor: '#f0f0f0',
+    borderRadius: theme.borderRadius.round,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: theme.colors.cardBorder,
   },
   selectedCategoryChip: {
-    backgroundColor: theme.colors.primary,
+    backgroundColor: theme.colors.primaryLight,
     borderColor: theme.colors.primary,
-    elevation: 3,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.15,
-    shadowRadius: 3,
   },
   categoryChipText: {
     fontSize: 13,
-    fontWeight: '600',
-    color: '#666',
+    fontWeight: '700',
+    color: theme.colors.textSecondary,
   },
   selectedCategoryChipText: {
-    color: 'white',
+    color: theme.colors.primaryDark,
+    fontWeight: '800',
   },
+
   resultsCounter: {
     paddingHorizontal: 16,
-    paddingVertical: 10,
-    backgroundColor: 'white',
+    paddingTop: 12,
+    paddingBottom: 4,
   },
   resultsText: {
-    fontSize: 13,
-    color: '#FF6B35',
+    fontSize: 12.5,
+    color: theme.colors.textSecondary,
     fontWeight: '600',
   },
+  resultsCountBold: {
+    color: theme.colors.text,
+    fontWeight: '800',
+  },
+
   gridContainer: {
     flex: 1,
-    padding: 8,
+  },
+  gridContent: {
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 24,
   },
   columnWrapper: {
     justifyContent: 'space-between',
-    paddingHorizontal: 8,
-    marginBottom: 8,
+    marginBottom: 12,
+    gap: 10,
   },
+
   foodCard: {
-    flex: 0.48,
-    backgroundColor: 'white',
-    borderRadius: 16,
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: theme.colors.cardBorder,
     overflow: 'hidden',
-    marginBottom: 8,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
+    ...theme.shadow.sm,
   },
   foodImageWrapper: {
     width: '100%',
-    height: 140,
-    justifyContent: 'center',
-    alignItems: 'center',
+    height: 136,
+    backgroundColor: theme.colors.primaryLight,
+    position: 'relative',
   },
   foodImage: {
     width: '100%',
     height: '100%',
-    resizeMode: 'cover',
   },
+  foodImagePlaceholder: {
+    width: '100%',
+    height: '100%',
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: theme.colors.primaryLight,
+  },
+  etaChip: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(255,255,255,0.95)',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  etaChipText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: theme.colors.text,
+  },
+  offerBadge: {
+    position: 'absolute',
+    bottom: 8,
+    left: 8,
+    backgroundColor: theme.colors.martPrimary,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  offerBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    letterSpacing: 0.3,
+  },
+
   foodInfo: {
-    padding: 10,
+    padding: 11,
+  },
+  nameRow: {
+    minHeight: 34,
   },
   foodName: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#333',
-    marginBottom: 4,
+    fontSize: 14,
+    fontWeight: '800',
+    color: theme.colors.text,
+    lineHeight: 17,
   },
-  foodCategory: {
-    fontSize: 11,
-    color: '#999',
-    marginBottom: 8,
-    fontWeight: '500',
-  },
-  foodStats: {
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 4,
+    marginBottom: 9,
     gap: 6,
   },
-  priceTag: {
-    backgroundColor: '#FFE5D1',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+  foodCategory: {
+    flex: 1,
+    fontSize: 11.5,
+    color: theme.colors.textTertiary,
+    fontWeight: '600',
+  },
+  ratingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    backgroundColor: theme.colors.martPrimary,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
     borderRadius: 6,
-    alignSelf: 'flex-start',
+  },
+  ratingPillText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+
+  cardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#F3F4F6',
+  },
+  priceTag: {
+    backgroundColor: theme.colors.primaryLight,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 7,
   },
   priceText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: theme.colors.primary,
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: theme.colors.primaryDark,
   },
   restaurantCount: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 3,
   },
   countText: {
     fontSize: 11,
-    color: '#666',
-    fontWeight: '500',
+    color: theme.colors.textSecondary,
+    fontWeight: '600',
   },
+
   loadingContainer: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    gap: 10,
   },
   loadingText: {
-    marginTop: 12,
     fontSize: 14,
-    color: '#999',
+    color: theme.colors.textSecondary,
     fontWeight: '600',
   },
-  emptyContainer: {
+
+  emptyWrap: {
     flex: 1,
     justifyContent: 'center',
+    padding: 20,
+  },
+  emptyCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: theme.colors.cardBorder,
+    padding: 24,
     alignItems: 'center',
-    paddingHorizontal: 30,
+    ...theme.shadow.sm,
+  },
+  emptyIconCircle: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: theme.colors.primaryLight,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 14,
   },
   emptyText: {
     fontSize: 18,
-    fontWeight: '700',
-    color: '#666',
-    marginTop: 16,
+    fontWeight: '800',
+    color: theme.colors.text,
   },
   emptySubtext: {
     fontSize: 13,
-    color: '#999',
-    marginTop: 8,
+    color: theme.colors.textSecondary,
+    marginTop: 6,
     textAlign: 'center',
+    lineHeight: 19,
+  },
+  suggestionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 18,
+  },
+  suggestionPill: {
+    backgroundColor: theme.colors.canvas,
+    borderWidth: 1,
+    borderColor: theme.colors.cardBorder,
+    borderRadius: theme.borderRadius.round,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  suggestionText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: theme.colors.textSecondary,
+  },
+  resetBtn: {
+    marginTop: 18,
+    backgroundColor: theme.colors.primary,
+    paddingHorizontal: 22,
+    paddingVertical: 11,
+    borderRadius: 12,
+  },
+  resetBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '800',
   },
 });
 

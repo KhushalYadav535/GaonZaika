@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { createStackNavigator } from '@react-navigation/stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { View, StyleSheet, Platform } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getSecureToken } from '../services/secureStorage';
 
 // Import screens
 import CustomerAuthScreen from '../screens/Customer/CustomerAuthScreen';
@@ -22,35 +23,74 @@ import ForgotPasswordScreen from '../screens/Customer/ForgotPasswordScreen';
 import ResetPasswordScreen from '../screens/Customer/ResetPasswordScreen';
 import EmailVerificationScreen from '../screens/EmailVerificationScreen';
 import RegistrationOTPScreen from '../screens/RegistrationOTPScreen';
+import NotificationsScreen from '../screens/Customer/NotificationsScreen';
+import { theme } from '../utils/theme';
 
 const Stack = createStackNavigator();
 const Tab = createBottomTabNavigator();
+
+const tabStyles = StyleSheet.create({
+  iconPill: {
+    width: 48,
+    height: 30,
+    borderRadius: 15,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  iconPillActive: {
+    backgroundColor: theme.colors.primaryLight,
+  },
+});
 
 const CustomerTabs = () => {
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
-        tabBarIcon: ({ focused, color, size }) => {
+        tabBarIcon: ({ focused, color }) => {
           let iconName;
 
           if (route.name === 'Home') {
-            iconName = 'home';
+            iconName = focused ? 'home' : 'home';
           } else if (route.name === 'Orders') {
-            iconName = 'receipt';
+            iconName = focused ? 'receipt-long' : 'receipt';
           } else if (route.name === 'Profile') {
-            iconName = 'person';
+            iconName = focused ? 'person' : 'person-outline';
           }
 
-          return <MaterialIcons name={iconName} size={size} color={color} />;
+          return (
+            <View style={[tabStyles.iconPill, focused && tabStyles.iconPillActive]}>
+              <MaterialIcons name={iconName} size={focused ? 23 : 22} color={color} />
+            </View>
+          );
         },
-        tabBarActiveTintColor: '#4CAF50',
-        tabBarInactiveTintColor: 'gray',
+        tabBarActiveTintColor: theme.colors.primaryDark,
+        tabBarInactiveTintColor: theme.colors.textSecondary,
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: '800',
+          letterSpacing: 0.2,
+          marginBottom: Platform.OS === 'ios' ? 0 : 6,
+          marginTop: 2,
+        },
+        tabBarStyle: {
+          height: Platform.OS === 'ios' ? 84 : 68,
+          paddingTop: 6,
+          paddingBottom: Platform.OS === 'ios' ? 24 : 6,
+          backgroundColor: '#FFFFFF',
+          borderTopWidth: 1,
+          borderTopColor: '#EEF0F4',
+          elevation: 14,
+          shadowColor: '#0F172A',
+          shadowOffset: { width: 0, height: -4 },
+          shadowOpacity: 0.07,
+          shadowRadius: 14,
+        },
         headerShown: false,
       })}
     >
-      <Tab.Screen name="Home" component={CustomerHomeScreen} />
-      <Tab.Screen name="Orders" component={OrderStatusScreen} />
-      <Tab.Screen name="Profile" component={CustomerProfileScreen} />
+      <Tab.Screen name="Home" component={CustomerHomeScreen} options={{ tabBarLabel: 'Home' }} />
+      <Tab.Screen name="Orders" component={OrderStatusScreen} options={{ tabBarLabel: 'Orders' }} />
+      <Tab.Screen name="Profile" component={CustomerProfileScreen} options={{ tabBarLabel: 'Account' }} />
     </Tab.Navigator>
   );
 };
@@ -65,7 +105,7 @@ const CustomerNavigator = ({ route }) => {
 
   const checkAuthentication = async () => {
     try {
-      const customerToken = await AsyncStorage.getItem('customerToken');
+      const customerToken = await getSecureToken('customerToken');
       if (customerToken && customerToken.trim()) {
         setIsAuthenticated(true);
       } else {
@@ -106,6 +146,7 @@ const CustomerNavigator = ({ route }) => {
       <Stack.Screen name="ResetPassword" component={ResetPasswordScreen} />
       <Stack.Screen name="EmailVerification" component={EmailVerificationScreen} />
       <Stack.Screen name="RegistrationOTP" component={RegistrationOTPScreen} />
+      <Stack.Screen name="Notifications" component={NotificationsScreen} />
     </Stack.Navigator>
   );
 };

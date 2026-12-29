@@ -5,16 +5,17 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  SafeAreaView,
   Alert,
   ActivityIndicator,
-  Linking
+  Linking,
+  StatusBar,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import apiService from '../../services/apiService';
-import { formatDeliveryAddress, getLocationSummary, getDeliveryInstructions } from '../../utils/addressUtils';
 import { useFocusEffect } from '@react-navigation/native';
+import apiService from '../../services/apiService';
+import { formatDeliveryAddress } from '../../utils/addressUtils';
+import { theme } from '../../utils/theme';
 
 const OrderDetailScreen = ({ route, navigation }) => {
   const { orderId } = route.params;
@@ -55,56 +56,72 @@ const OrderDetailScreen = ({ route, navigation }) => {
   const handleCallCustomer = () => {
     if (order?.customerInfo?.phone) {
       Linking.openURL(`tel:${order.customerInfo.phone}`);
+    } else {
+      Alert.alert('Unavailable', 'Customer phone number is not available.');
     }
+  };
+
+  const handleNavigate = (addressString) => {
+    const query =
+      addressString ||
+      order?.customerInfo?.address ||
+      formatDeliveryAddress(order?.customerInfo?.deliveryDetails);
+    if (!query) {
+      Alert.alert('Unavailable', 'Delivery address is not available.');
+      return;
+    }
+    const url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+    Linking.openURL(url).catch(() => {
+      Alert.alert('Error', 'Unable to open maps app.');
+    });
   };
 
   const handleUpdateStatus = async (newStatus) => {
-    if (newStatus === 'Delivered') {
-      // For delivery completion, require OTP verification
-      Alert.alert(
-        'Complete Delivery',
-        'To complete delivery, you need to verify the customer\'s OTP. This ensures secure delivery confirmation.',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Verify OTP',
-            onPress: () => {
-              // Navigate to OTP verification screen
-              navigation.navigate('DeliveryOTP', { 
-                orderId: orderId,
-                orderDetails: order
-              });
-            }
-          }
-        ]
-      );
-    } else {
-      // For other status updates, proceed normally
-      setUpdating(true);
-      try {
-        const response = await apiService.updateOrderStatus(orderId, newStatus);
-        if (response.data && response.data.success) {
-          Alert.alert('Success', `Order status updated to ${newStatus}`);
-          loadOrderDetails(); // Refresh order details
-        } else {
-          Alert.alert('Error', 'Failed to update order status');
-        }
-      } catch (error) {
-        console.error('Error updating order status:', error);
+    setUpdating(true);
+    try {
+      const response = await apiService.updateOrderStatus(orderId, newStatus);
+      if (response.data && response.data.success) {
+        Alert.alert('Success', `Order status updated to ${newStatus}`);
+        loadOrderDetails(); // Refresh order details
+      } else {
         Alert.alert('Error', 'Failed to update order status');
-      } finally {
-        setUpdating(false);
       }
+    } catch (error) {
+      console.error('Error updating order status:', error);
+      Alert.alert('Error', 'Failed to update order status');
+    } finally {
+      setUpdating(false);
     }
   };
 
+  const handleVerifyOTP = () => {
+    navigation.navigate('DeliveryOTP', {
+      orderId: order?._id || orderId,
+      orderDetails: order,
+    });
+  };
 
+  const getStatusTheme = (status) => {
+    switch (status) {
+      case 'Out for Delivery':
+        return { bg: '#FFF4EB', text: '#C2410C', border: '#FDBA74', icon: 'delivery-dining' };
+      case 'Arriving Soon':
+        return { bg: '#FFFBEB', text: '#B45309', border: '#FCD34D', icon: 'notifications-active' };
+      case 'Delivered':
+        return { bg: '#ECFBF4', text: '#096718', border: '#86EFAC', icon: 'check-circle' };
+      case 'Ready for Delivery':
+        return { bg: '#EFF6FF', text: '#1D4ED8', border: '#BFDBFE', icon: 'inventory' };
+      default:
+        return { bg: '#F1F5F9', text: '#475569', border: '#CBD5E1', icon: 'receipt' };
+    }
+  };
 
   if (loading) {
     return (
-      <SafeAreaView style={styles.container}>
+      <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+        <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
         <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#2196F3" />
+          <ActivityIndicator size="large" color={theme.colors.riderPrimary} />
           <Text style={styles.loadingText}>Loading order details...</Text>
         </View>
       </SafeAreaView>
@@ -113,482 +130,910 @@ const OrderDetailScreen = ({ route, navigation }) => {
 
   if (!order) {
     return (
-      <SafeAreaView style={styles.container}>
+      <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+        <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+        <View style={styles.header}>
+          <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backButton}>
+            <MaterialIcons name="arrow-back" size={24} color="#0F172A" />
+          </TouchableOpacity>
+          <Text style={styles.headerTitle}>Trip Sheet</Text>
+          <View style={styles.placeholder} />
+        </View>
         <View style={styles.errorContainer}>
-          <MaterialIcons name="error" size={64} color="#F44336" />
+          <MaterialIcons name="error-outline" size={64} color="#DC2626" />
           <Text style={styles.errorText}>Order not found</Text>
         </View>
       </SafeAreaView>
     );
   }
 
+  const statusTheme = getStatusTheme(order.status);
+  const paymentMethodStr = String(order.paymentMethod || order.payment?.method || '').toLowerCase();
+  const isCod = paymentMethodStr.includes('cod') || paymentMethodStr.includes('cash');
+  const fullDropAddress =
+    order.customerInfo?.address || formatDeliveryAddress(order.customerInfo?.deliveryDetails);
+  const restaurantAddress =
+    order.restaurantId?.address?.fullAddress || 'Address not available';
+
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+
+      {/* Crisp Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backButton}>
-          <MaterialIcons name="arrow-back" size={24} color="#333" />
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.backButton}
+          activeOpacity={0.8}
+        >
+          <MaterialIcons name="arrow-back" size={22} color="#0F172A" />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Order #{order.orderId}</Text>
-        <View style={styles.placeholder} />
+        <View style={styles.headerCenter}>
+          <Text style={styles.headerTitle}>Order #{order.orderId}</Text>
+          <Text style={styles.headerSubtitle}>Trip Sheet</Text>
+        </View>
+        <TouchableOpacity
+          onPress={loadOrderDetails}
+          style={styles.headerActionBtn}
+          activeOpacity={0.8}
+        >
+          <MaterialIcons name="refresh" size={20} color={theme.colors.riderPrimary} />
+        </TouchableOpacity>
       </View>
 
-      <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-        {/* Order Status */}
-        <View style={styles.statusCard}>
-          <View style={styles.statusHeader}>
-            <MaterialIcons name="receipt" size={24} color="#2196F3" />
-            <Text style={styles.statusTitle}>Order Status</Text>
+      <ScrollView
+        style={styles.content}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Status Banner */}
+        <View
+          style={[
+            styles.statusCard,
+            { backgroundColor: statusTheme.bg, borderColor: statusTheme.border },
+          ]}
+        >
+          <View style={styles.statusLeft}>
+            <View style={[styles.statusIconCircle, { backgroundColor: '#FFFFFF' }]}>
+              <MaterialIcons name={statusTheme.icon} size={22} color={statusTheme.text} />
+            </View>
+            <View>
+              <Text style={styles.statusCaption}>CURRENT STATUS</Text>
+              <Text style={[styles.statusValue, { color: statusTheme.text }]}>
+                {order.status}
+              </Text>
+            </View>
           </View>
-          <View style={[styles.statusBadge, { backgroundColor: getStatusColor(order.status) }]}>
-            <Text style={styles.statusText}>{order.status}</Text>
+          <View style={styles.amountBadge}>
+            <Text style={styles.amountBadgeLabel}>ORDER</Text>
+            <Text style={styles.amountBadgeValue}>₹{order.totalAmount}</Text>
           </View>
         </View>
 
-        {/* Restaurant Information */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>
-            <MaterialIcons name="restaurant" size={20} color="#4CAF50" />
-            {' '}Restaurant Details
-          </Text>
-          <Text style={styles.restaurantName}>{order.restaurantId?.name || 'Restaurant'}</Text>
-          <Text style={styles.restaurantInfo}>{order.restaurantId?.address?.fullAddress || 'Address not available'}</Text>
+        {/* Payment Collection Highlight */}
+        <View style={[styles.paymentBanner, isCod ? styles.codBanner : styles.paidBanner]}>
+          <View style={[styles.paymentIconWrap, isCod ? styles.codIconWrap : styles.paidIconWrap]}>
+            <MaterialIcons
+              name={isCod ? 'payments' : 'verified'}
+              size={22}
+              color={isCod ? '#B45309' : theme.colors.riderPrimary}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text
+              style={[
+                styles.paymentTitle,
+                { color: isCod ? '#92400E' : theme.colors.riderPrimaryDark },
+              ]}
+            >
+              {isCod ? 'COLLECT CASH ON DELIVERY' : 'PAID ONLINE'}
+            </Text>
+            <Text
+              style={[
+                styles.paymentSub,
+                { color: isCod ? '#B45309' : theme.colors.riderPrimary },
+              ]}
+            >
+              {isCod
+                ? `Collect ₹${order.totalAmount} from the customer before handover`
+                : 'No cash collection required at doorstep'}
+            </Text>
+          </View>
+          {isCod && (
+            <Text style={styles.codAmount}>₹{order.totalAmount}</Text>
+          )}
         </View>
 
-        {/* Customer Information */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>
-            <MaterialIcons name="person" size={20} color="#FF9800" />
-            {' '}Customer Details
-          </Text>
-          
-          <View style={styles.customerCard}>
-            <Text style={styles.customerName}>{order.customerInfo?.name || 'N/A'}</Text>
-            
-            <TouchableOpacity style={styles.phoneButton} onPress={handleCallCustomer}>
-              <MaterialIcons name="phone" size={16} color="#2196F3" />
-              <Text style={styles.phoneText}>{order.customerInfo?.phone || 'N/A'}</Text>
-              <MaterialIcons name="call" size={16} color="#2196F3" />
+        {/* Pickup -> Drop Route Card with Vertical Connector */}
+        <View style={styles.card}>
+          <Text style={styles.cardEyebrow}>ROUTE DETAILS</Text>
+
+          <View style={styles.routeContainer}>
+            <View style={styles.routeTrack}>
+              <View style={[styles.routeDot, { backgroundColor: '#FC8019' }]} />
+              <View style={styles.routeLine} />
+              <View style={[styles.routeDot, { backgroundColor: theme.colors.riderPrimary }]} />
+            </View>
+
+            <View style={styles.routeStops}>
+              {/* Pickup Restaurant */}
+              <View style={styles.stopCard}>
+                <View style={styles.stopHeaderRow}>
+                  <Text style={styles.stopTagPickup}>PICKUP • RESTAURANT</Text>
+                  {order.restaurantId?.address?.fullAddress ? (
+                    <TouchableOpacity
+                      onPress={() => handleNavigate(order.restaurantId.address.fullAddress)}
+                      style={styles.miniNavBtn}
+                    >
+                      <MaterialIcons name="directions" size={14} color="#2563EB" />
+                      <Text style={styles.miniNavText}>Map</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+                <Text style={styles.stopName}>{order.restaurantId?.name || 'Restaurant'}</Text>
+                <Text style={styles.stopAddress}>{restaurantAddress}</Text>
+              </View>
+
+              {/* Drop Customer */}
+              <View style={[styles.stopCard, { marginTop: 14 }]}>
+                <Text style={styles.stopTagDrop}>DROP • CUSTOMER</Text>
+                <Text style={styles.stopName}>{order.customerInfo?.name || 'N/A'}</Text>
+                <Text style={styles.stopAddress}>{fullDropAddress || 'N/A'}</Text>
+
+                {order.customerInfo?.deliveryDetails ? (
+                  <View style={styles.detailedAddress}>
+                    {order.customerInfo.deliveryDetails.houseNumber ? (
+                      <View style={styles.addressDetailRow}>
+                        <MaterialIcons name="home" size={15} color="#6B7280" />
+                        <Text style={styles.detailText}>
+                          {order.customerInfo.deliveryDetails.houseNumber}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {order.customerInfo.deliveryDetails.apartment ? (
+                      <View style={styles.addressDetailRow}>
+                        <MaterialIcons name="apartment" size={15} color="#6B7280" />
+                        <Text style={styles.detailText}>
+                          {order.customerInfo.deliveryDetails.apartment}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {order.customerInfo.deliveryDetails.floor ? (
+                      <View style={styles.addressDetailRow}>
+                        <MaterialIcons name="layers" size={15} color="#6B7280" />
+                        <Text style={styles.detailText}>
+                          Floor: {order.customerInfo.deliveryDetails.floor}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {order.customerInfo.deliveryDetails.landmark ? (
+                      <View style={styles.addressDetailRow}>
+                        <MaterialIcons name="place" size={15} color="#6B7280" />
+                        <Text style={styles.detailText}>
+                          Near: {order.customerInfo.deliveryDetails.landmark}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {order.customerInfo.deliveryDetails.area ? (
+                      <View style={styles.addressDetailRow}>
+                        <MaterialIcons name="location-city" size={15} color="#6B7280" />
+                        <Text style={styles.detailText}>
+                          {order.customerInfo.deliveryDetails.area}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {order.customerInfo.deliveryDetails.city &&
+                    order.customerInfo.deliveryDetails.pincode ? (
+                      <View style={styles.addressDetailRow}>
+                        <MaterialIcons name="location-on" size={15} color="#6B7280" />
+                        <Text style={styles.detailText}>
+                          {order.customerInfo.deliveryDetails.city} -{' '}
+                          {order.customerInfo.deliveryDetails.pincode}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+
+                {order.customerInfo?.deliveryDetails?.additionalInstructions ? (
+                  <View style={styles.instructionsContainer}>
+                    <MaterialIcons name="info" size={16} color="#C2410C" />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.instructionsTitle}>Special Instructions</Text>
+                      <Text style={styles.instructionsText}>
+                        {order.customerInfo.deliveryDetails.additionalInstructions}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+          </View>
+
+          {/* Big Thumb-Friendly Call & Navigate Pills */}
+          <View style={styles.contactButtonsRow}>
+            <TouchableOpacity
+              style={styles.callPill}
+              onPress={handleCallCustomer}
+              activeOpacity={0.85}
+            >
+              <MaterialIcons name="call" size={20} color="#2563EB" />
+              <Text style={styles.callPillText}>
+                Call Customer
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.navPill}
+              onPress={() => handleNavigate(fullDropAddress)}
+              activeOpacity={0.85}
+            >
+              <MaterialIcons name="navigation" size={20} color={theme.colors.riderPrimary} />
+              <Text style={styles.navPillText}>Navigate</Text>
             </TouchableOpacity>
           </View>
+          {order.customerInfo?.phone ? (
+            <Text style={styles.phoneCaption}>{order.customerInfo.phone}</Text>
+          ) : null}
         </View>
 
-        {/* Delivery Address */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>
-            <MaterialIcons name="location-on" size={20} color="#F44336" />
-            {' '}Delivery Address
-          </Text>
-          
-          <View style={styles.addressCard}>
-            <Text style={styles.addressText}>{order.customerInfo?.address || 'N/A'}</Text>
-            
-            {order.customerInfo?.deliveryDetails && (
-              <View style={styles.detailedAddress}>
-                {order.customerInfo.deliveryDetails.houseNumber && (
-                  <View style={styles.addressDetail}>
-                    <MaterialIcons name="home" size={16} color="#666" />
-                    <Text style={styles.detailText}>{order.customerInfo.deliveryDetails.houseNumber}</Text>
-                  </View>
-                )}
-                
-                {order.customerInfo.deliveryDetails.apartment && (
-                  <View style={styles.addressDetail}>
-                    <MaterialIcons name="apartment" size={16} color="#666" />
-                    <Text style={styles.detailText}>{order.customerInfo.deliveryDetails.apartment}</Text>
-                  </View>
-                )}
-                
-                {order.customerInfo.deliveryDetails.floor && (
-                  <View style={styles.addressDetail}>
-                    <MaterialIcons name="layers" size={16} color="#666" />
-                    <Text style={styles.detailText}>Floor: {order.customerInfo.deliveryDetails.floor}</Text>
-                  </View>
-                )}
-                
-                {order.customerInfo.deliveryDetails.landmark && (
-                  <View style={styles.addressDetail}>
-                    <MaterialIcons name="place" size={16} color="#666" />
-                    <Text style={styles.detailText}>Near: {order.customerInfo.deliveryDetails.landmark}</Text>
-                  </View>
-                )}
-                
-                {order.customerInfo.deliveryDetails.area && (
-                  <View style={styles.addressDetail}>
-                    <MaterialIcons name="location-city" size={16} color="#666" />
-                    <Text style={styles.detailText}>{order.customerInfo.deliveryDetails.area}</Text>
-                  </View>
-                )}
-                
-                {order.customerInfo.deliveryDetails.city && order.customerInfo.deliveryDetails.pincode && (
-                  <View style={styles.addressDetail}>
-                    <MaterialIcons name="location-on" size={16} color="#666" />
-                    <Text style={styles.detailText}>
-                      {order.customerInfo.deliveryDetails.city} - {order.customerInfo.deliveryDetails.pincode}
-                    </Text>
-                  </View>
-                )}
-                
-                {order.customerInfo.deliveryDetails.additionalInstructions && (
-                  <View style={styles.instructionsContainer}>
-                    <MaterialIcons name="info" size={16} color="#FF9800" />
-                    <Text style={styles.instructionsTitle}>Special Instructions:</Text>
-                    <Text style={styles.instructionsText}>{order.customerInfo.deliveryDetails.additionalInstructions}</Text>
-                  </View>
-                )}
-              </View>
-            )}
-            
-
+        {/* Itemized Order Bag */}
+        <View style={styles.card}>
+          <View style={styles.bagHeader}>
+            <View style={styles.bagTitleRow}>
+              <MaterialIcons name="shopping-bag" size={20} color="#FC8019" />
+              <Text style={styles.cardTitle}>Order Bag</Text>
+            </View>
+            <View style={styles.itemCountPill}>
+              <Text style={styles.itemCountText}>
+                {Array.isArray(order.items) ? order.items.length : 0} items
+              </Text>
+            </View>
           </View>
-        </View>
 
-        {/* Order Items */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>
-            <MaterialIcons name="shopping-cart" size={20} color="#9C27B0" />
-            {' '}Order Items
-          </Text>
-          
           <View style={styles.itemsContainer}>
-            {Array.isArray(order.items) && order.items.map((item, index) => (
-              <View key={index} style={styles.orderItem}>
-                <View style={styles.itemInfo}>
+            {Array.isArray(order.items) &&
+              order.items.map((item, index) => (
+                <View key={index} style={styles.orderItem}>
+                  <View style={styles.qtyBadge}>
+                    <Text style={styles.qtyBadgeText}>{item.quantity}×</Text>
+                  </View>
                   <Text style={styles.itemName}>{item.name}</Text>
-                  <Text style={styles.itemQuantity}>x{item.quantity}</Text>
+                  <Text style={styles.itemPrice}>₹{item.price * item.quantity}</Text>
                 </View>
-                <Text style={styles.itemPrice}>₹{item.price * item.quantity}</Text>
-              </View>
-            ))}
+              ))}
           </View>
-          
+
           <View style={styles.totalSection}>
             <View style={styles.totalRow}>
-              <Text style={styles.totalLabel}>Subtotal:</Text>
+              <Text style={styles.totalLabel}>Subtotal</Text>
               <Text style={styles.totalValue}>₹{order.subtotal}</Text>
             </View>
             <View style={styles.totalRow}>
-              <Text style={styles.totalLabel}>Delivery Fee:</Text>
+              <Text style={styles.totalLabel}>Delivery Fee</Text>
               <Text style={styles.totalValue}>₹{order.deliveryFee}</Text>
             </View>
             <View style={[styles.totalRow, styles.grandTotal]}>
-              <Text style={styles.grandTotalLabel}>Total:</Text>
+              <Text style={styles.grandTotalLabel}>Total Amount</Text>
               <Text style={styles.grandTotalValue}>₹{order.totalAmount}</Text>
             </View>
           </View>
         </View>
-
-        {/* Action Buttons */}
-        <View style={styles.actionsSection}>
-          {order.status === 'Out for Delivery' && (
-            <TouchableOpacity
-              style={[styles.actionButton, styles.deliveredButton]}
-              onPress={() => handleUpdateStatus('Delivered')}
-              disabled={updating}
-            >
-              {updating ? (
-                <ActivityIndicator size="small" color="white" />
-              ) : (
-                <>
-                  <MaterialIcons name="verified" size={20} color="white" />
-                  <Text style={styles.actionButtonText}>Complete Delivery (OTP Required)</Text>
-                </>
-              )}
-            </TouchableOpacity>
-          )}
-          
-          {order.status === 'Ready for Delivery' && (
-            <TouchableOpacity
-              style={[styles.actionButton, styles.acceptButton]}
-              onPress={() => handleUpdateStatus('Out for Delivery')}
-              disabled={updating}
-            >
-              {updating ? (
-                <ActivityIndicator size="small" color="white" />
-              ) : (
-                <>
-                  <MaterialIcons name="local-shipping" size={20} color="white" />
-                  <Text style={styles.actionButtonText}>Accept Delivery</Text>
-                </>
-              )}
-            </TouchableOpacity>
-          )}
-        </View>
       </ScrollView>
+
+      {/* Sticky Bottom Action Bar */}
+      <View style={styles.stickyFooter}>
+        {order.status === 'Ready for Delivery' && (
+          <TouchableOpacity
+            style={styles.primaryFooterBtn}
+            onPress={() => handleUpdateStatus('Out for Delivery')}
+            disabled={updating}
+            activeOpacity={0.88}
+          >
+            {updating ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <>
+                <MaterialIcons name="local-shipping" size={22} color="#FFFFFF" />
+                <Text style={styles.primaryFooterText}>Pick Up & Start Delivery</Text>
+              </>
+            )}
+          </TouchableOpacity>
+        )}
+
+        {['Out for Delivery', 'Arriving Soon'].includes(order.status) && (
+          <View style={styles.footerStack}>
+            <View style={styles.footerSecondaryRow}>
+              {order.status === 'Out for Delivery' && (
+                <TouchableOpacity
+                  style={styles.alertBtn}
+                  onPress={() => handleUpdateStatus('Arriving Soon')}
+                  disabled={updating}
+                  activeOpacity={0.85}
+                >
+                  <MaterialIcons name="notifications-active" size={18} color="#C2410C" />
+                  <Text style={styles.alertBtnText}>Arriving Soon</Text>
+                </TouchableOpacity>
+              )}
+
+              <TouchableOpacity
+                style={styles.markDeliveredOutlineBtn}
+                onPress={() => handleUpdateStatus('Delivered')}
+                disabled={updating}
+                activeOpacity={0.85}
+              >
+                {updating ? (
+                  <ActivityIndicator size="small" color={theme.colors.riderPrimary} />
+                ) : (
+                  <>
+                    <MaterialIcons name="done-all" size={18} color={theme.colors.riderPrimaryDark} />
+                    <Text style={styles.markDeliveredText}>Mark Delivered</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+              style={styles.primaryFooterBtn}
+              onPress={handleVerifyOTP}
+              disabled={updating}
+              activeOpacity={0.88}
+            >
+              <MaterialIcons name="verified-user" size={22} color="#FFFFFF" />
+              <Text style={styles.primaryFooterText}>Verify OTP & Handover</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {order.status === 'Delivered' && (
+          <View style={styles.completedBanner}>
+            <MaterialIcons name="check-circle" size={22} color={theme.colors.riderPrimary} />
+            <Text style={styles.completedBannerText}>Order Delivered Successfully</Text>
+          </View>
+        )}
+      </View>
     </SafeAreaView>
   );
-};
-
-const getStatusColor = (status) => {
-  switch (status) {
-    case 'Out for Delivery': return '#FF5722';
-    case 'Delivered': return '#4CAF50';
-    case 'Ready for Delivery': return '#2196F3';
-    default: return '#666';
-  }
 };
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#f5f5f5'
+    backgroundColor: theme.colors.riderCanvas,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 16,
-    backgroundColor: 'white',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
-    borderBottomColor: '#e0e0e0'
+    borderBottomColor: '#E6EAEF',
   },
   backButton: {
-    padding: 4
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#F1F3F6',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  headerCenter: {
+    alignItems: 'center',
   },
   headerTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333'
+    fontSize: 17,
+    fontWeight: '900',
+    color: '#0F172A',
+  },
+  headerSubtitle: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#6B7280',
+  },
+  headerActionBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: theme.colors.riderPrimaryLight,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   placeholder: {
-    width: 32
+    width: 40,
   },
   content: {
     flex: 1,
-    padding: 16
+  },
+  scrollContent: {
+    padding: 16,
+    paddingBottom: 24,
   },
   loadingContainer: {
     flex: 1,
     justifyContent: 'center',
-    alignItems: 'center'
+    alignItems: 'center',
   },
   loadingText: {
-    fontSize: 16,
-    color: '#666',
-    marginTop: 10
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#4B5563',
+    marginTop: 12,
   },
   errorContainer: {
     flex: 1,
     justifyContent: 'center',
-    alignItems: 'center'
+    alignItems: 'center',
+    padding: 24,
   },
   errorText: {
     fontSize: 18,
-    color: '#666',
-    marginTop: 16
+    fontWeight: '800',
+    color: '#4B5563',
+    marginTop: 14,
   },
   statusCard: {
-    backgroundColor: 'white',
-    borderRadius: 12,
+    borderRadius: 18,
     padding: 16,
-    marginBottom: 16,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2
-  },
-  statusHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 12
-  },
-  statusTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333',
-    marginLeft: 8
-  },
-  statusBadge: {
-    alignSelf: 'flex-start',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 16
-  },
-  statusText: {
-    color: 'white',
-    fontWeight: 'bold',
-    fontSize: 14
-  },
-  section: {
-    backgroundColor: 'white',
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 16,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 16
-  },
-  restaurantName: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 4
-  },
-  restaurantInfo: {
-    fontSize: 14,
-    color: '#666'
-  },
-  customerCard: {
-    backgroundColor: '#F5F5F5',
-    borderRadius: 8,
-    padding: 12
-  },
-  customerName: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 8
-  },
-  phoneButton: {
+    marginBottom: 12,
+    borderWidth: 1.5,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#E3F2FD',
-    padding: 8,
-    borderRadius: 6
   },
-  phoneText: {
-    fontSize: 14,
-    color: '#2196F3',
-    fontWeight: 'bold'
-  },
-  addressCard: {
-    backgroundColor: '#F5F5F5',
-    borderRadius: 8,
-    padding: 12
-  },
-  addressText: {
-    fontSize: 14,
-    color: '#333',
-    marginBottom: 12
-  },
-  detailedAddress: {
-    marginBottom: 12
-  },
-  addressDetail: {
+  statusLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 6
+    gap: 12,
+    flex: 1,
+  },
+  statusIconCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  statusCaption: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#4B5563',
+    letterSpacing: 0.7,
+  },
+  statusValue: {
+    fontSize: 17,
+    fontWeight: '900',
+    marginTop: 2,
+  },
+  amountBadge: {
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  amountBadgeLabel: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: '#6B7280',
+    letterSpacing: 0.5,
+  },
+  amountBadgeValue: {
+    fontSize: 16,
+    fontWeight: '900',
+    color: '#0F172A',
+  },
+  paymentBanner: {
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 14,
+    borderWidth: 1.5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  codBanner: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FCD34D',
+  },
+  paidBanner: {
+    backgroundColor: '#ECFBF4',
+    borderColor: '#86EFAC',
+  },
+  paymentIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  codIconWrap: {
+    backgroundColor: '#FEF3C7',
+  },
+  paidIconWrap: {
+    backgroundColor: '#DCFCE7',
+  },
+  paymentTitle: {
+    fontSize: 13,
+    fontWeight: '900',
+    letterSpacing: 0.4,
+  },
+  paymentSub: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 2,
+  },
+  codAmount: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: '#92400E',
+  },
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 16,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: '#E6EAEF',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  cardEyebrow: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#6B7280',
+    letterSpacing: 0.8,
+    marginBottom: 12,
+  },
+  routeContainer: {
+    flexDirection: 'row',
+  },
+  routeTrack: {
+    width: 20,
+    alignItems: 'center',
+    paddingTop: 6,
+    paddingBottom: 14,
+    marginRight: 10,
+  },
+  routeDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+  },
+  routeLine: {
+    flex: 1,
+    width: 2,
+    backgroundColor: '#CBD5E1',
+    marginVertical: 4,
+  },
+  routeStops: {
+    flex: 1,
+  },
+  stopCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#EDF2F7',
+  },
+  stopHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  stopTagPickup: {
+    fontSize: 10.5,
+    fontWeight: '900',
+    color: '#C2410C',
+    letterSpacing: 0.6,
+  },
+  stopTagDrop: {
+    fontSize: 10.5,
+    fontWeight: '900',
+    color: theme.colors.riderPrimaryDark,
+    letterSpacing: 0.6,
+    marginBottom: 4,
+  },
+  miniNavBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    gap: 3,
+  },
+  miniNavText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#2563EB',
+  },
+  stopName: {
+    fontSize: 16,
+    fontWeight: '900',
+    color: '#0F172A',
+  },
+  stopAddress: {
+    fontSize: 13.5,
+    fontWeight: '500',
+    color: '#4B5563',
+    lineHeight: 19,
+    marginTop: 3,
+  },
+  detailedAddress: {
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#E5E7EB',
+    gap: 6,
+  },
+  addressDetailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   detailText: {
-    fontSize: 14,
-    color: '#555',
-    marginLeft: 8
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#374151',
+    flex: 1,
   },
   instructionsContainer: {
-    backgroundColor: '#FFF3E0',
-    padding: 8,
-    borderRadius: 6,
-    marginTop: 8
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: '#FFF4EB',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+    padding: 10,
+    borderRadius: 10,
+    marginTop: 10,
+    gap: 8,
   },
   instructionsTitle: {
-    fontSize: 12,
-    fontWeight: 'bold',
-    color: '#E65100',
-    marginLeft: 8,
-    marginBottom: 4
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#9A3412',
+    marginBottom: 2,
   },
   instructionsText: {
-    fontSize: 12,
-    color: '#424242',
-    fontStyle: 'italic',
-    marginLeft: 24
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: '#7C2D12',
+    lineHeight: 18,
   },
-
+  contactButtonsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 14,
+  },
+  callPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    paddingVertical: 14,
+    borderRadius: 14,
+    gap: 8,
+  },
+  callPillText: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: '#2563EB',
+  },
+  navPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.riderPrimaryLight,
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+    paddingVertical: 14,
+    borderRadius: 14,
+    gap: 8,
+  },
+  navPillText: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: theme.colors.riderPrimaryDark,
+  },
+  phoneCaption: {
+    textAlign: 'center',
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#6B7280',
+    marginTop: 8,
+  },
+  bagHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  bagTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  cardTitle: {
+    fontSize: 16,
+    fontWeight: '900',
+    color: '#0F172A',
+  },
+  itemCountPill: {
+    backgroundColor: '#F1F3F6',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  itemCountText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#4B5563',
+  },
   itemsContainer: {
-    marginBottom: 16
+    marginBottom: 12,
   },
   orderItem: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 8,
+    paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: '#e0e0e0'
+    borderBottomColor: '#F1F3F6',
+    gap: 10,
   },
-  itemInfo: {
-    flex: 1
+  qtyBadge: {
+    backgroundColor: '#FFF4EB',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+    borderRadius: 8,
+    minWidth: 34,
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    alignItems: 'center',
+  },
+  qtyBadgeText: {
+    fontSize: 12.5,
+    fontWeight: '900',
+    color: '#C2410C',
   },
   itemName: {
+    flex: 1,
     fontSize: 14,
-    color: '#333',
-    fontWeight: 'bold'
-  },
-  itemQuantity: {
-    fontSize: 12,
-    color: '#666'
+    fontWeight: '700',
+    color: '#0F172A',
   },
   itemPrice: {
-    fontSize: 14,
-    color: '#333',
-    fontWeight: 'bold'
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: '#0F172A',
   },
   totalSection: {
-    borderTopWidth: 1,
-    borderTopColor: '#e0e0e0',
-    paddingTop: 12
+    paddingTop: 8,
+    gap: 6,
   },
   totalRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginBottom: 4
   },
   totalLabel: {
-    fontSize: 14,
-    color: '#666'
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#6B7280',
   },
   totalValue: {
-    fontSize: 14,
-    color: '#333',
-    fontWeight: 'bold'
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#0F172A',
   },
   grandTotal: {
     borderTopWidth: 1,
-    borderTopColor: '#e0e0e0',
-    paddingTop: 8,
-    marginTop: 8
+    borderTopColor: '#E6EAEF',
+    paddingTop: 10,
+    marginTop: 4,
   },
   grandTotalLabel: {
     fontSize: 16,
-    color: '#333',
-    fontWeight: 'bold'
+    fontWeight: '900',
+    color: '#0F172A',
   },
   grandTotalValue: {
-    fontSize: 16,
-    color: '#333',
-    fontWeight: 'bold'
+    fontSize: 18,
+    fontWeight: '900',
+    color: theme.colors.riderPrimaryDark,
   },
-  actionsSection: {
-    marginBottom: 20
+  stickyFooter: {
+    backgroundColor: '#FFFFFF',
+    borderTopWidth: 1,
+    borderTopColor: '#E6EAEF',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 10,
   },
-  actionButton: {
+  footerStack: {
+    gap: 10,
+  },
+  footerSecondaryRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  alertBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 16,
+    backgroundColor: '#FFF4EB',
+    borderWidth: 1,
+    borderColor: '#FDBA74',
+    paddingVertical: 11,
     borderRadius: 12,
-    marginBottom: 12
+    gap: 6,
   },
-  acceptButton: {
-    backgroundColor: '#2196F3'
+  alertBtnText: {
+    color: '#C2410C',
+    fontSize: 13,
+    fontWeight: '800',
   },
-  deliveredButton: {
-    backgroundColor: '#4CAF50'
+  markDeliveredOutlineBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.riderPrimaryLight,
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+    paddingVertical: 11,
+    borderRadius: 12,
+    gap: 6,
   },
-  actionButtonText: {
-    color: 'white',
-    fontSize: 16,
-    fontWeight: 'bold',
-    marginLeft: 8
-  }
+  markDeliveredText: {
+    color: theme.colors.riderPrimaryDark,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  primaryFooterBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.riderPrimary,
+    paddingVertical: 15,
+    borderRadius: 14,
+    gap: 8,
+  },
+  primaryFooterText: {
+    color: '#FFFFFF',
+    fontSize: 15.5,
+    fontWeight: '900',
+    letterSpacing: 0.2,
+  },
+  completedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.riderPrimaryLight,
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+    borderRadius: 14,
+    paddingVertical: 14,
+    gap: 8,
+  },
+  completedBannerText: {
+    color: theme.colors.riderPrimaryDark,
+    fontSize: 15,
+    fontWeight: '900',
+  },
 });
 
-export default OrderDetailScreen; 
+export default OrderDetailScreen;

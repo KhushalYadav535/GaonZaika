@@ -1,10 +1,10 @@
 import React, { useEffect } from 'react';
 import {
-  SafeAreaView,
   View,
   StyleSheet,
   Dimensions,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Notifications from 'expo-notifications';
 import { useNotificationHandler } from '../hooks/useNotificationHandler';
 import { PremiumNotificationStack } from '../components/PremiumNotification';

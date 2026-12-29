@@ -1,15 +1,11 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Linking, Alert, SafeAreaView, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Linking, Alert, ScrollView } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons, FontAwesome } from '@expo/vector-icons';
 import CONFIG from '../config/constants';
 
 const SUPPORT_NUMBERS = [
-  '8182838680',
-  '9569038600',
-  '9005754137',
-  '6392204505',
   '8423415436',
-  '9918766793',
 ];
 const SUPPORT_EMAIL = 'gaonzaika@gmail.com';
 

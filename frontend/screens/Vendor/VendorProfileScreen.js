@@ -1,26 +1,43 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
-  SafeAreaView,
   Alert,
   ScrollView,
   Modal,
   TextInput,
-  Image,
+  StatusBar,
+  ActivityIndicator,
+  Platform,
+  KeyboardAvoidingView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
+import { Image } from 'expo-image';
 import { MaterialIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { useVendor } from '../../hooks/useVendor';
 import BusinessHoursModal from './BusinessHoursModal';
 import RestaurantLocationModal from './RestaurantLocationModal';
 import apiService from '../../services/apiService';
-import { formatCoordinates } from '../../services/locationService';
+import pushNotificationApi from '../../services/pushNotificationApi';
+import { theme } from '../../utils/theme';
 
 const VendorProfileScreen = ({ navigation }) => {
-  const { vendorData, vendorName, vendorEmail, vendorPhone, restaurant, clearVendorData, loading: vendorLoading } = useVendor();
+  const {
+    vendorData,
+    vendorName,
+    vendorEmail,
+    vendorPhone,
+    restaurant,
+    clearVendorData,
+    reloadVendorData,
+    loading: vendorLoading,
+  } = useVendor();
+
+  const [localRestaurant, setLocalRestaurant] = useState(restaurant || {});
   const [editProfileVisible, setEditProfileVisible] = useState(false);
   const [editRestaurantVisible, setEditRestaurantVisible] = useState(false);
   const [editHoursVisible, setEditHoursVisible] = useState(false);
@@ -33,50 +50,59 @@ const VendorProfileScreen = ({ navigation }) => {
     phone: vendorPhone || '+91 98765 43210',
   });
 
+  useEffect(() => {
+    if (restaurant) {
+      setLocalRestaurant(restaurant);
+    }
+  }, [restaurant]);
+
+  useEffect(() => {
+    setProfile({
+      name: vendorName || 'Vendor Name',
+      email: vendorEmail || 'vendor@example.com',
+      phone: vendorPhone || '+91 98765 43210',
+    });
+  }, [vendorName, vendorEmail, vendorPhone]);
+
   const handleLogout = () => {
-    Alert.alert(
-      'Logout',
-      'Are you sure you want to logout?',
-      [
-        {
-          text: 'Cancel',
-          style: 'cancel',
+    Alert.alert('Logout', 'Are you sure you want to logout?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Logout',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await pushNotificationApi.removePushToken();
+          } catch (err) {
+            console.error('Error removing push token on logout:', err);
+          }
+          await clearVendorData();
+          navigation.reset({
+            index: 0,
+            routes: [{ name: 'RoleSelection' }],
+          });
         },
-        {
-          text: 'Logout',
-          style: 'destructive',
-          onPress: async () => {
-            await clearVendorData();
-            navigation.reset({
-              index: 0,
-              routes: [{ name: 'RoleSelection' }],
-            });
-          },
-        },
-      ]
-    );
+      },
+    ]);
   };
 
   const pickRestaurantImage = async () => {
     try {
-      // Request permissions
       const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (status !== 'granted') {
         Alert.alert('Permission needed', 'Please grant camera roll permissions to select images.');
         return;
       }
 
-      // Launch image picker
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
-        aspect: [16, 9], // Restaurant image aspect ratio
+        aspect: [16, 9],
         quality: 0.8,
       });
 
       if (!result.canceled && result.assets && result.assets[0]) {
-        const selectedImage = result.assets[0];
-        await uploadRestaurantImage(selectedImage);
+        await uploadRestaurantImage(result.assets[0]);
       }
     } catch (error) {
       console.error('Error picking image:', error);
@@ -95,15 +121,13 @@ const VendorProfileScreen = ({ navigation }) => {
       const imageFile = {
         uri: selectedImage.uri,
         type: 'image/jpeg',
-        name: `restaurant-${Date.now()}.jpg`
+        name: `restaurant-${Date.now()}.jpg`,
       };
 
       const response = await apiService.uploadRestaurantImage(vendorData.id, imageFile);
-      
       if (response.data.success) {
         Alert.alert('Success', 'Restaurant image updated successfully!');
-        // Refresh vendor data to show new image
-        // You might need to implement a refresh function in useVendor hook
+        if (reloadVendorData) reloadVendorData();
       } else {
         Alert.alert('Error', response.data.message || 'Failed to upload image');
       }
@@ -121,43 +145,37 @@ const VendorProfileScreen = ({ navigation }) => {
       return;
     }
 
-    Alert.alert(
-      'Remove Image',
-      'Are you sure you want to remove the restaurant image?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: async () => {
-            setUploadingImage(true);
-            try {
-              const response = await apiService.deleteRestaurantImage(vendorData.id);
-              
-              if (response.data.success) {
-                Alert.alert('Success', 'Restaurant image removed successfully!');
-                // Refresh vendor data
-              } else {
-                Alert.alert('Error', response.data.message || 'Failed to remove image');
-              }
-            } catch (error) {
-              console.error('Error removing restaurant image:', error);
-              Alert.alert('Error', 'Failed to remove image. Please try again.');
-            } finally {
-              setUploadingImage(false);
+    Alert.alert('Remove Image', 'Are you sure you want to remove the restaurant image?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: async () => {
+          setUploadingImage(true);
+          try {
+            const response = await apiService.deleteRestaurantImage(vendorData.id);
+            if (response.data.success) {
+              Alert.alert('Success', 'Restaurant image removed successfully!');
+              setLocalRestaurant((prev) => ({ ...prev, image: null }));
+              if (reloadVendorData) reloadVendorData();
+            } else {
+              Alert.alert('Error', response.data.message || 'Failed to remove image');
             }
+          } catch (error) {
+            console.error('Error removing restaurant image:', error);
+            Alert.alert('Error', 'Failed to remove image. Please try again.');
+          } finally {
+            setUploadingImage(false);
           }
-        }
-      ]
-    );
+        },
+      },
+    ]);
   };
 
-  // Security Settings Modal
   const [securityVisible, setSecurityVisible] = useState(false);
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
 
-  // Notifications Modal
   const [notificationsVisible, setNotificationsVisible] = useState(false);
   const mockNotifications = [
     { id: 1, text: 'Order #1234 has been placed.' },
@@ -165,25 +183,24 @@ const VendorProfileScreen = ({ navigation }) => {
     { id: 3, text: 'You received a new review.' },
   ];
 
-  // Help & Support Modal
   const [helpVisible, setHelpVisible] = useState(false);
-
-
 
   const handleSaveLocation = async (locationData) => {
     try {
       setSavingLocation(true);
-      
       if (!vendorData?.id) {
         Alert.alert('Error', 'Vendor data not found');
         return;
       }
 
       const response = await apiService.updateVendorRestaurantLocation(vendorData.id, locationData);
-      
       if (response.data.success) {
         Alert.alert('Success', 'Restaurant location updated successfully!');
-        // You might want to refresh the vendor data here
+        setLocalRestaurant((prev) => ({
+          ...prev,
+          address: { ...(prev?.address || {}), fullAddress: locationData.address },
+          location: { coordinates: [locationData.longitude, locationData.latitude] },
+        }));
       } else {
         Alert.alert('Error', response.data.message || 'Failed to update location');
       }
@@ -195,19 +212,34 @@ const VendorProfileScreen = ({ navigation }) => {
     }
   };
 
-  const getLocationDisplay = () => {
-    if (restaurant?.location?.coordinates && restaurant.location.coordinates.length === 2) {
-      const [lng, lat] = restaurant.location.coordinates;
-      return formatCoordinates(lat, lng);
-    }
-    return restaurant?.address?.fullAddress || 'Location not set';
-  };
+  const activeRestaurant = localRestaurant || restaurant || {};
+
+  const renderSettingRow = ({ icon, iconBg, iconColor, label, sub, onPress, isLast, danger }) => (
+    <TouchableOpacity
+      style={[styles.menuItem, isLast && { borderBottomWidth: 0 }]}
+      onPress={onPress}
+      activeOpacity={0.75}
+    >
+      <View style={[styles.menuIconWrap, { backgroundColor: iconBg }]}>
+        <MaterialIcons name={icon} size={20} color={iconColor} />
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.menuText, danger && { color: theme.colors.partnerDanger }]}>
+          {label}
+        </Text>
+        {sub ? <Text style={styles.menuSub} numberOfLines={1}>{sub}</Text> : null}
+      </View>
+      <MaterialIcons name="chevron-right" size={20} color={theme.colors.textTertiary} />
+    </TouchableOpacity>
+  );
 
   if (vendorLoading) {
     return (
-      <SafeAreaView style={styles.container}>
-        <View style={styles.loadingContainer}>
-          <Text style={styles.loadingText}>Loading...</Text>
+      <SafeAreaView style={styles.container} edges={['top']}>
+        <StatusBar barStyle="dark-content" backgroundColor="#FFF2E5" />
+        <View style={styles.centerBox}>
+          <ActivityIndicator size="large" color={theme.colors.partnerPrimary} />
+          <Text style={styles.loadingText}>Loading partner profile...</Text>
         </View>
       </SafeAreaView>
     );
@@ -215,177 +247,258 @@ const VendorProfileScreen = ({ navigation }) => {
 
   if (!vendorData) {
     return (
-      <SafeAreaView style={styles.container}>
-        <View style={styles.loadingContainer}>
+      <SafeAreaView style={styles.container} edges={['top']}>
+        <StatusBar barStyle="dark-content" backgroundColor="#FFF2E5" />
+        <View style={styles.centerBox}>
           <Text style={styles.loadingText}>Vendor not authenticated</Text>
         </View>
       </SafeAreaView>
     );
   }
 
+  const addressLabel = activeRestaurant?.address?.fullAddress
+    ? activeRestaurant.address.fullAddress
+    : activeRestaurant?.address?.street
+    ? [
+        activeRestaurant.address.street,
+        activeRestaurant.address.city,
+        activeRestaurant.address.state,
+        activeRestaurant.address.pincode,
+      ]
+        .filter(Boolean)
+        .join(', ')
+    : 'Location not set yet';
+
   return (
-    <SafeAreaView style={styles.container}>
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        <View style={styles.header}>
-          <View style={styles.avatarContainer}>
-            {restaurant?.image ? (
-              <Image 
-                source={{ uri: restaurant.image }} 
-                style={styles.restaurantImage}
-                resizeMode="cover"
-              />
-            ) : (
-              <MaterialIcons name="restaurant" size={60} color="#FF9800" />
-            )}
-            {uploadingImage && (
-              <View style={styles.uploadingOverlay}>
-                <Text style={styles.uploadingText}>Uploading...</Text>
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <StatusBar barStyle="dark-content" backgroundColor="#FFF2E5" />
+      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        {/* Warm Saffron Header Band + Identity Card */}
+        <LinearGradient colors={theme.gradients.partnerHeader} style={styles.topGradient}>
+          <View style={styles.identityCard}>
+            <View style={styles.identityRow}>
+              <View style={styles.avatarContainer}>
+                {activeRestaurant?.image ? (
+                  <Image
+                    source={{ uri: activeRestaurant.image }}
+                    style={styles.restaurantImage}
+                    contentFit="cover"
+                    transition={180}
+                    cachePolicy="memory-disk"
+                  />
+                ) : (
+                  <MaterialIcons name="storefront" size={38} color={theme.colors.partnerPrimaryDark} />
+                )}
+                {uploadingImage && (
+                  <View style={styles.uploadingOverlay}>
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  </View>
+                )}
               </View>
-            )}
-          </View>
-          <Text style={styles.name}>{restaurant?.name || 'Restaurant'}</Text>
-          <Text style={styles.owner}>Owner: {vendorName}</Text>
-          <Text style={styles.email}>{vendorEmail}</Text>
-          <Text style={styles.phone}>{vendorPhone}</Text>
-          
-          {/* Restaurant Image Management */}
-          <View style={styles.imageActions}>
-            <TouchableOpacity 
-              style={styles.imageActionButton} 
-              onPress={pickRestaurantImage}
-              disabled={uploadingImage}
-            >
-              <MaterialIcons name="photo-camera" size={20} color="#4CAF50" />
-              <Text style={styles.imageActionText}>
-                {restaurant?.image ? 'Change Image' : 'Add Image'}
-              </Text>
-            </TouchableOpacity>
-            
-            {restaurant?.image && (
-              <TouchableOpacity 
-                style={[styles.imageActionButton, styles.removeButton]} 
-                onPress={removeRestaurantImage}
+
+              <View style={{ flex: 1 }}>
+                <View style={styles.partnerBadge}>
+                  <MaterialIcons name="verified" size={12} color={theme.colors.partnerReady} />
+                  <Text style={styles.partnerBadgeText}>VERIFIED PARTNER</Text>
+                </View>
+                <Text style={styles.name} numberOfLines={1}>
+                  {activeRestaurant?.name || 'My Restaurant'}
+                </Text>
+                <Text style={styles.owner} numberOfLines={1}>
+                  Owner: {vendorName || 'Partner'}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.contactStrip}>
+              <View style={styles.contactItem}>
+                <MaterialIcons name="mail-outline" size={14} color={theme.colors.textSecondary} />
+                <Text style={styles.contactText} numberOfLines={1}>
+                  {vendorEmail || 'Not set'}
+                </Text>
+              </View>
+              <View style={styles.contactItem}>
+                <MaterialIcons name="phone" size={14} color={theme.colors.textSecondary} />
+                <Text style={styles.contactText} numberOfLines={1}>
+                  {vendorPhone || 'Not set'}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.imageActions}>
+              <TouchableOpacity
+                style={styles.imageActionButton}
+                onPress={pickRestaurantImage}
                 disabled={uploadingImage}
+                activeOpacity={0.8}
               >
-                <MaterialIcons name="delete" size={20} color="#F44336" />
-                <Text style={[styles.imageActionText, { color: '#F44336' }]}>
-                  Remove
+                <MaterialIcons name="photo-camera" size={16} color={theme.colors.partnerPrimaryDark} />
+                <Text style={styles.imageActionText}>
+                  {activeRestaurant?.image ? 'Change Photo' : 'Add Restaurant Photo'}
                 </Text>
               </TouchableOpacity>
-            )}
-          </View>
-        </View>
 
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Restaurant Settings</Text>
-          <TouchableOpacity style={styles.menuItem} onPress={() => setEditRestaurantVisible(true)}>
-            <MaterialIcons name="edit" size={24} color="#666" />
-            <Text style={styles.menuText}>Edit Restaurant Info</Text>
-            <MaterialIcons name="chevron-right" size={24} color="#666" />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.menuItem} onPress={() => navigation.navigate('Menu')}>
-            <MaterialIcons name="restaurant-menu" size={24} color="#666" />
-            <Text style={styles.menuText}>Manage Menu</Text>
-            <MaterialIcons name="chevron-right" size={24} color="#666" />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.menuItem} onPress={() => setEditHoursVisible(true)}>
-            <MaterialIcons name="schedule" size={24} color="#666" />
-            <Text style={styles.menuText}>Business Hours</Text>
-            <MaterialIcons name="chevron-right" size={24} color="#666" />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.menuItem} onPress={() => setEditLocationVisible(true)}>
-            <MaterialIcons name="location-on" size={24} color="#666" />
-            <Text style={styles.menuText}>Restaurant Location</Text>
-            <MaterialIcons name="chevron-right" size={24} color="#666" />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.menuItem} onPress={pickRestaurantImage}>
-            <MaterialIcons name="photo-camera" size={24} color="#666" />
-            <Text style={styles.menuText}>
-              {restaurant?.image ? 'Change Restaurant Image' : 'Add Restaurant Image'}
-            </Text>
-            <MaterialIcons name="chevron-right" size={24} color="#666" />
-          </TouchableOpacity>
-          {restaurant?.image && (
-            <TouchableOpacity style={styles.menuItem} onPress={removeRestaurantImage}>
-              <MaterialIcons name="delete" size={24} color="#F44336" />
-              <Text style={[styles.menuText, { color: '#F44336' }]}>Remove Restaurant Image</Text>
-              <MaterialIcons name="chevron-right" size={24} color="#666" />
-            </TouchableOpacity>
-          )}
-        </View>
-
-        {/* Current Location Display */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Current Location</Text>
-          <View style={styles.locationDisplay}>
-            <MaterialIcons name="location-on" size={20} color="#FF9800" />
-            <View style={styles.locationInfo}>
-              <Text style={styles.locationText}>{getLocationDisplay()}</Text>
-              {restaurant?.address?.fullAddress && (
-                <Text style={styles.addressText}>{restaurant.address.fullAddress}</Text>
+              {activeRestaurant?.image && (
+                <TouchableOpacity
+                  style={styles.removeButton}
+                  onPress={removeRestaurantImage}
+                  disabled={uploadingImage}
+                  activeOpacity={0.8}
+                >
+                  <MaterialIcons name="delete-outline" size={16} color={theme.colors.partnerDanger} />
+                  <Text style={styles.removeButtonText}>Remove</Text>
+                </TouchableOpacity>
               )}
             </View>
           </View>
-          {restaurant?.location?.coordinates && restaurant.location.coordinates.length === 2 && (
-            <View style={styles.coordinatesDisplay}>
-              <MaterialIcons name="gps-fixed" size={16} color="#666" />
-              <Text style={styles.coordinatesText}>
-                Coordinates: {getLocationDisplay()}
-              </Text>
-            </View>
-          )}
+        </LinearGradient>
+
+        {/* Address Preview Strip */}
+        <TouchableOpacity
+          style={styles.locationCard}
+          onPress={() => setEditLocationVisible(true)}
+          activeOpacity={0.82}
+        >
+          <View style={styles.locIconWrap}>
+            <MaterialIcons name="location-on" size={20} color={theme.colors.partnerPrimaryDark} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.locLabel}>Kitchen Address</Text>
+            <Text style={styles.locAddress} numberOfLines={2}>
+              {addressLabel}
+            </Text>
+            {activeRestaurant?.location?.coordinates &&
+              activeRestaurant.location.coordinates.length === 2 && (
+                <Text style={styles.coordinatesText}>
+                  {activeRestaurant.location.coordinates[1].toFixed(5)},{' '}
+                  {activeRestaurant.location.coordinates[0].toFixed(5)}
+                </Text>
+              )}
+          </View>
+          <Text style={styles.editPinText}>{savingLocation ? '...' : 'Edit'}</Text>
+        </TouchableOpacity>
+
+        {/* Restaurant Settings */}
+        <Text style={styles.sectionTitle}>Restaurant Operations</Text>
+        <View style={styles.groupCard}>
+          {renderSettingRow({
+            icon: 'schedule',
+            iconBg: theme.colors.partnerPendingLight,
+            iconColor: theme.colors.partnerPending,
+            label: 'Business Hours',
+            sub:
+              activeRestaurant?.hours?.open && activeRestaurant?.hours?.close
+                ? `${activeRestaurant.hours.open} – ${activeRestaurant.hours.close}`
+                : 'Set opening & closing hours',
+            onPress: () => setEditHoursVisible(true),
+          })}
+          {renderSettingRow({
+            icon: 'location-on',
+            iconBg: theme.colors.partnerDangerLight,
+            iconColor: theme.colors.partnerDanger,
+            label: 'Restaurant Location',
+            sub: 'Update GPS pin & full address',
+            onPress: () => setEditLocationVisible(true),
+          })}
+          {renderSettingRow({
+            icon: 'restaurant-menu',
+            iconBg: theme.colors.partnerReadyLight,
+            iconColor: theme.colors.partnerReady,
+            label: 'Manage Menu',
+            sub: 'Prices, photos & stock status',
+            onPress: () => navigation.navigate('Menu'),
+          })}
+          {renderSettingRow({
+            icon: 'edit',
+            iconBg: theme.colors.partnerPrimaryLight,
+            iconColor: theme.colors.partnerPrimaryDark,
+            label: 'Edit Restaurant Info',
+            sub: 'Name & basic store details',
+            onPress: () => setEditRestaurantVisible(true),
+            isLast: true,
+          })}
         </View>
 
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Orders & Analytics</Text>
-          <TouchableOpacity style={styles.menuItem} onPress={() => navigation.navigate('SalesAnalytics')}>
-            <MaterialIcons name="analytics" size={24} color="#666" />
-            <Text style={styles.menuText}>Sales Analytics</Text>
-            <MaterialIcons name="chevron-right" size={24} color="#666" />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.menuItem} onPress={() => navigation.navigate('Orders')}>
-            <MaterialIcons name="receipt" size={24} color="#666" />
-            <Text style={styles.menuText}>Order History</Text>
-            <MaterialIcons name="chevron-right" size={24} color="#666" />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.menuItem} onPress={() => navigation.navigate('ReviewsRatings')}>
-            <MaterialIcons name="star" size={24} color="#666" />
-            <Text style={styles.menuText}>Reviews & Ratings</Text>
-            <MaterialIcons name="chevron-right" size={24} color="#666" />
-          </TouchableOpacity>
+        {/* Growth & Analytics */}
+        <Text style={styles.sectionTitle}>Growth & Performance</Text>
+        <View style={styles.groupCard}>
+          {renderSettingRow({
+            icon: 'insights',
+            iconBg: theme.colors.partnerInfoLight,
+            iconColor: theme.colors.partnerInfo,
+            label: 'Sales Analytics',
+            sub: 'Weekly revenue & top dishes',
+            onPress: () => navigation.navigate('SalesAnalytics'),
+          })}
+          {renderSettingRow({
+            icon: 'local-offer',
+            iconBg: theme.colors.partnerPrimaryLight,
+            iconColor: theme.colors.partnerPrimaryDark,
+            label: 'Offers & Coupons',
+            sub: 'Create discounts for customers',
+            onPress: () => navigation.navigate('VendorOffers'),
+          })}
+          {renderSettingRow({
+            icon: 'star',
+            iconBg: '#FFF8E6',
+            iconColor: theme.colors.gold,
+            label: 'Reviews & Ratings',
+            sub: 'Read customer feedback',
+            onPress: () => navigation.navigate('ReviewsRatings'),
+          })}
+          {renderSettingRow({
+            icon: 'receipt-long',
+            iconBg: theme.colors.partnerReadyLight,
+            iconColor: theme.colors.partnerReady,
+            label: 'Order History',
+            sub: 'Live & past orders',
+            onPress: () => navigation.navigate('Orders'),
+            isLast: true,
+          })}
         </View>
 
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Account Settings</Text>
-          <TouchableOpacity style={styles.menuItem} onPress={() => setEditProfileVisible(true)}>
-            <MaterialIcons name="person" size={24} color="#666" />
-            <Text style={styles.menuText}>Edit Profile</Text>
-            <MaterialIcons name="chevron-right" size={24} color="#666" />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.menuItem} onPress={() => setNotificationsVisible(true)}>
-            <MaterialIcons name="notifications" size={24} color="#666" />
-            <Text style={styles.menuText}>Notifications</Text>
-            <MaterialIcons name="chevron-right" size={24} color="#666" />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.menuItem} onPress={() => setSecurityVisible(true)}>
-            <MaterialIcons name="security" size={24} color="#666" />
-            <Text style={styles.menuText}>Security Settings</Text>
-            <MaterialIcons name="chevron-right" size={24} color="#666" />
-          </TouchableOpacity>
+        {/* Account & Support */}
+        <Text style={styles.sectionTitle}>Account & Support</Text>
+        <View style={styles.groupCard}>
+          {renderSettingRow({
+            icon: 'person',
+            iconBg: '#F1F3F6',
+            iconColor: theme.colors.textSecondary,
+            label: 'Edit Profile',
+            sub: 'Owner name, email & phone',
+            onPress: () => setEditProfileVisible(true),
+          })}
+          {renderSettingRow({
+            icon: 'notifications',
+            iconBg: theme.colors.partnerInfoLight,
+            iconColor: theme.colors.partnerInfo,
+            label: 'Notifications',
+            sub: 'Recent partner alerts',
+            onPress: () => setNotificationsVisible(true),
+          })}
+          {renderSettingRow({
+            icon: 'security',
+            iconBg: theme.colors.partnerPendingLight,
+            iconColor: theme.colors.partnerPending,
+            label: 'Security Settings',
+            sub: 'Update your password',
+            onPress: () => setSecurityVisible(true),
+          })}
+          {renderSettingRow({
+            icon: 'help-outline',
+            iconBg: theme.colors.partnerPrimaryLight,
+            iconColor: theme.colors.partnerPrimaryDark,
+            label: 'Help & Support',
+            sub: 'Partner care & FAQs',
+            onPress: () => navigation.navigate('Help'),
+            isLast: true,
+          })}
         </View>
 
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Support</Text>
-          <TouchableOpacity style={styles.menuItem} onPress={() => navigation.navigate('Help')}>
-            <MaterialIcons name="help" size={24} color="#666" />
-            <Text style={styles.menuText}>Help & Support</Text>
-            <MaterialIcons name="chevron-right" size={24} color="#666" />
-          </TouchableOpacity>
-        </View>
-
-        <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>
-          <MaterialIcons name="logout" size={24} color="white" />
-          <Text style={styles.logoutText}>Logout</Text>
+        {/* Soft-Red Logout Button */}
+        <TouchableOpacity style={styles.logoutButton} onPress={handleLogout} activeOpacity={0.85}>
+          <MaterialIcons name="logout" size={20} color={theme.colors.partnerDanger} />
+          <Text style={styles.logoutText}>Logout from Partner App</Text>
         </TouchableOpacity>
       </ScrollView>
 
@@ -393,92 +506,120 @@ const VendorProfileScreen = ({ navigation }) => {
       <Modal
         visible={editProfileVisible}
         animationType="slide"
-        transparent={true}
+        transparent
         onRequestClose={() => setEditProfileVisible(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.modalSheet}>
+            <View style={styles.sheetHandle} />
             <Text style={styles.modalTitle}>Edit Profile</Text>
+            <Text style={styles.inputLabel}>Full Name</Text>
             <TextInput
               style={styles.input}
               value={profile.name}
               onChangeText={(text) => setProfile({ ...profile, name: text })}
               placeholder="Full Name"
+              placeholderTextColor={theme.colors.textTertiary}
             />
+            <Text style={styles.inputLabel}>Email</Text>
             <TextInput
               style={styles.input}
               value={profile.email}
               onChangeText={(text) => setProfile({ ...profile, email: text })}
               placeholder="Email"
+              placeholderTextColor={theme.colors.textTertiary}
               keyboardType="email-address"
             />
+            <Text style={styles.inputLabel}>Phone</Text>
             <TextInput
               style={styles.input}
               value={profile.phone}
               onChangeText={(text) => setProfile({ ...profile, phone: text })}
               placeholder="Phone"
+              placeholderTextColor={theme.colors.textTertiary}
               keyboardType="phone-pad"
             />
             <View style={styles.modalActions}>
-              <TouchableOpacity onPress={() => setEditProfileVisible(false)} style={styles.modalButton}>
-                <Text style={styles.modalButtonText}>Save</Text>
+              <TouchableOpacity
+                onPress={() => setEditProfileVisible(false)}
+                style={styles.cancelBtn}
+              >
+                <Text style={styles.cancelBtnText}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => setEditProfileVisible(false)} style={[styles.modalButton, { backgroundColor: '#ccc' }]}> 
-                <Text style={[styles.modalButtonText, { color: '#333' }]}>Cancel</Text>
+              <TouchableOpacity
+                onPress={() => setEditProfileVisible(false)}
+                style={styles.saveBtn}
+              >
+                <Text style={styles.saveBtnText}>Save</Text>
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Edit Restaurant Modal */}
       <Modal
         visible={editRestaurantVisible}
         animationType="slide"
-        transparent={true}
+        transparent
         onRequestClose={() => setEditRestaurantVisible(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.modalSheet}>
+            <View style={styles.sheetHandle} />
             <Text style={styles.modalTitle}>Edit Restaurant Info</Text>
+            <Text style={styles.inputLabel}>Restaurant Name</Text>
             <TextInput
               style={styles.input}
-              value={restaurant?.name || ''}
-              onChangeText={(text) => setRestaurant({ ...(restaurant || {}), name: text })}
+              value={activeRestaurant?.name || ''}
+              onChangeText={(text) =>
+                setLocalRestaurant((prev) => ({ ...(prev || {}), name: text }))
+              }
               placeholder="Restaurant Name"
+              placeholderTextColor={theme.colors.textTertiary}
             />
+            <Text style={styles.inputLabel}>Business Hours</Text>
             <TextInput
-              style={styles.input}
-              value={restaurant?.location || ''}
-              onChangeText={(text) => setRestaurant({ ...(restaurant || {}), location: text })}
-              placeholder="Location"
-            />
-            <TextInput
-              style={styles.input}
-              value={restaurant?.hours?.open && restaurant?.hours?.close ? 
-                restaurant.hours.open + ' - ' + restaurant.hours.close : 
-                'Not set'}
+              style={[styles.input, { color: theme.colors.textSecondary }]}
+              value={
+                activeRestaurant?.hours?.open && activeRestaurant?.hours?.close
+                  ? `${activeRestaurant.hours.open} - ${activeRestaurant.hours.close}`
+                  : 'Not set'
+              }
               editable={false}
               placeholder="Business Hours"
+              placeholderTextColor={theme.colors.textTertiary}
             />
             <View style={styles.modalActions}>
-              <TouchableOpacity onPress={() => setEditRestaurantVisible(false)} style={styles.modalButton}>
-                <Text style={styles.modalButtonText}>Save</Text>
+              <TouchableOpacity
+                onPress={() => setEditRestaurantVisible(false)}
+                style={styles.cancelBtn}
+              >
+                <Text style={styles.cancelBtnText}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => setEditRestaurantVisible(false)} style={[styles.modalButton, { backgroundColor: '#ccc' }]}> 
-                <Text style={[styles.modalButtonText, { color: '#333' }]}>Cancel</Text>
+              <TouchableOpacity
+                onPress={() => setEditRestaurantVisible(false)}
+                style={styles.saveBtn}
+              >
+                <Text style={styles.saveBtnText}>Save</Text>
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Business Hours Modal */}
       <BusinessHoursModal
         visible={editHoursVisible}
         onClose={() => setEditHoursVisible(false)}
-        hours={restaurant?.hours || {}}
-        onSave={(hours) => setRestaurant({ ...(restaurant || {}), hours })}
+        hours={activeRestaurant?.hours || {}}
+        onSave={(hours) => setLocalRestaurant((prev) => ({ ...(prev || {}), hours }))}
       />
 
       {/* Restaurant Location Modal */}
@@ -493,56 +634,88 @@ const VendorProfileScreen = ({ navigation }) => {
       <Modal
         visible={securityVisible}
         animationType="slide"
-        transparent={true}
+        transparent
         onRequestClose={() => setSecurityVisible(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.modalSheet}>
+            <View style={styles.sheetHandle} />
             <Text style={styles.modalTitle}>Change Password</Text>
+            <Text style={styles.inputLabel}>Current Password</Text>
             <TextInput
               style={styles.input}
               value={password}
               onChangeText={setPassword}
               placeholder="Current Password"
+              placeholderTextColor={theme.colors.textTertiary}
               secureTextEntry
             />
+            <Text style={styles.inputLabel}>New Password</Text>
             <TextInput
               style={styles.input}
               value={newPassword}
               onChangeText={setNewPassword}
               placeholder="New Password"
+              placeholderTextColor={theme.colors.textTertiary}
               secureTextEntry
             />
             <View style={styles.modalActions}>
-              <TouchableOpacity onPress={() => { setSecurityVisible(false); setPassword(''); setNewPassword(''); }} style={styles.modalButton}>
-                <Text style={styles.modalButtonText}>Save</Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setSecurityVisible(false);
+                  setPassword('');
+                  setNewPassword('');
+                }}
+                style={styles.cancelBtn}
+              >
+                <Text style={styles.cancelBtnText}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => { setSecurityVisible(false); setPassword(''); setNewPassword(''); }} style={[styles.modalButton, { backgroundColor: '#ccc' }]}> 
-                <Text style={[styles.modalButtonText, { color: '#333' }]}>Cancel</Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setSecurityVisible(false);
+                  setPassword('');
+                  setNewPassword('');
+                }}
+                style={styles.saveBtn}
+              >
+                <Text style={styles.saveBtnText}>Save</Text>
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Notifications Modal */}
       <Modal
         visible={notificationsVisible}
         animationType="slide"
-        transparent={true}
+        transparent
         onRequestClose={() => setNotificationsVisible(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { alignItems: 'flex-start' }]}> 
-            <Text style={styles.modalTitle}>Notifications</Text>
+          <View style={styles.modalSheet}>
+            <View style={styles.sheetHandle} />
+            <Text style={styles.modalTitle}>Partner Alerts</Text>
             {mockNotifications.map((n) => (
-              <View key={n.id} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
-                <MaterialIcons name="notifications" size={20} color="#FF9800" />
-                <Text style={{ marginLeft: 8, fontSize: 15 }}>{n.text}</Text>
+              <View key={n.id} style={styles.notifRow}>
+                <View style={styles.notifIcon}>
+                  <MaterialIcons
+                    name="notifications"
+                    size={18}
+                    color={theme.colors.partnerPrimaryDark}
+                  />
+                </View>
+                <Text style={styles.notifText}>{n.text}</Text>
               </View>
             ))}
-            <TouchableOpacity onPress={() => setNotificationsVisible(false)} style={[styles.modalButton, { alignSelf: 'center', marginTop: 10 }]}> 
-              <Text style={styles.modalButtonText}>Close</Text>
+            <TouchableOpacity
+              onPress={() => setNotificationsVisible(false)}
+              style={[styles.saveBtn, { marginTop: 14, flex: 0 }]}
+            >
+              <Text style={styles.saveBtnText}>Close</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -552,25 +725,28 @@ const VendorProfileScreen = ({ navigation }) => {
       <Modal
         visible={helpVisible}
         animationType="slide"
-        transparent={true}
+        transparent
         onRequestClose={() => setHelpVisible(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
+          <View style={styles.modalSheet}>
+            <View style={styles.sheetHandle} />
             <Text style={styles.modalTitle}>Help & Support</Text>
-            <Text style={{ fontSize: 15, marginBottom: 10 }}>For any queries or issues, contact us at:</Text>
-            <Text style={{ fontWeight: 'bold', color: '#FF9800', marginBottom: 10 }}>support@gaonzaika.com</Text>
-            <Text style={{ fontSize: 15, marginBottom: 10 }}>FAQs:</Text>
-            <Text style={{ fontSize: 14, marginBottom: 4 }}>• How to add a menu item?</Text>
-            <Text style={{ fontSize: 14, marginBottom: 4 }}>• How to check order status?</Text>
-            <Text style={{ fontSize: 14, marginBottom: 4 }}>• How to update restaurant info?</Text>
-            <TouchableOpacity onPress={() => setHelpVisible(false)} style={[styles.modalButton, { alignSelf: 'center', marginTop: 10 }]}> 
-              <Text style={styles.modalButtonText}>Close</Text>
+            <Text style={styles.helpSub}>For any queries or issues, contact us at:</Text>
+            <Text style={styles.helpEmail}>support@gaonzaika.com</Text>
+            <Text style={styles.helpFaqTitle}>Quick FAQs</Text>
+            <Text style={styles.helpFaq}>• How to add a menu item?</Text>
+            <Text style={styles.helpFaq}>• How to check order status?</Text>
+            <Text style={styles.helpFaq}>• How to update restaurant info?</Text>
+            <TouchableOpacity
+              onPress={() => setHelpVisible(false)}
+              style={[styles.saveBtn, { marginTop: 18, flex: 0 }]}
+            >
+              <Text style={styles.saveBtnText}>Close</Text>
             </TouchableOpacity>
           </View>
         </View>
       </Modal>
-
     </SafeAreaView>
   );
 };
@@ -578,223 +754,378 @@ const VendorProfileScreen = ({ navigation }) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#f8f9fa',
+    backgroundColor: theme.colors.partnerCanvas,
   },
-  loadingContainer: {
+  centerBox: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
   },
   loadingText: {
-    fontSize: 16,
-    color: '#666',
+    fontSize: 15,
+    fontWeight: '600',
+    color: theme.colors.textSecondary,
+    marginTop: 12,
   },
   scrollContent: {
-    paddingBottom: 20,
+    paddingBottom: 32,
   },
-  header: {
+  topGradient: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 8,
+  },
+  identityCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: theme.colors.partnerBorder,
+    padding: 18,
+    ...theme.shadow.sm,
+  },
+  identityRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 30,
-    backgroundColor: 'white',
-    marginBottom: 20,
+    gap: 14,
   },
   avatarContainer: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    backgroundColor: '#FFF3E0',
+    width: 76,
+    height: 76,
+    borderRadius: 20,
+    backgroundColor: theme.colors.partnerPrimaryLight,
+    borderWidth: 1,
+    borderColor: '#FFD9B8',
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 16,
     overflow: 'hidden',
     position: 'relative',
   },
   restaurantImage: {
     width: '100%',
     height: '100%',
-    borderRadius: 60,
   },
   uploadingOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(0, 0, 0, 0.7)',
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
     justifyContent: 'center',
     alignItems: 'center',
-    borderRadius: 60,
   },
-  uploadingText: {
-    color: 'white',
-    fontSize: 12,
-    fontWeight: 'bold',
+  partnerBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 4,
+    backgroundColor: theme.colors.partnerReadyLight,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    marginBottom: 5,
+  },
+  partnerBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '900',
+    color: theme.colors.partnerReady,
+    letterSpacing: 0.4,
+  },
+  name: {
+    fontSize: 20,
+    fontWeight: '900',
+    color: theme.colors.text,
+    letterSpacing: -0.3,
+  },
+  owner: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: theme.colors.partnerPrimaryDark,
+    marginTop: 2,
+  },
+  contactStrip: {
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F3F6',
+    gap: 5,
+  },
+  contactItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  contactText: {
+    fontSize: 13,
+    color: theme.colors.textSecondary,
+    fontWeight: '500',
+    flex: 1,
   },
   imageActions: {
     flexDirection: 'row',
-    justifyContent: 'center',
-    marginTop: 16,
-    gap: 12,
+    gap: 10,
+    marginTop: 14,
   },
   imageActionButton: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    backgroundColor: '#f0f0f0',
-    borderRadius: 20,
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: theme.colors.partnerPrimaryLight,
     borderWidth: 1,
-    borderColor: '#ddd',
-  },
-  removeButton: {
-    backgroundColor: '#ffebee',
-    borderColor: '#ffcdd2',
+    borderColor: '#FFD9B8',
   },
   imageActionText: {
-    fontSize: 14,
-    fontWeight: '500',
-    color: '#333',
-    marginLeft: 4,
+    fontSize: 13,
+    fontWeight: '800',
+    color: theme.colors.partnerPrimaryDark,
   },
-  name: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 4,
+  removeButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: theme.colors.partnerDangerLight,
+    borderWidth: 1,
+    borderColor: '#FECACA',
   },
-  owner: {
-    fontSize: 16,
-    color: '#FF9800',
+  removeButtonText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: theme.colors.partnerDanger,
+  },
+  locationCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginHorizontal: 16,
+    marginTop: 10,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: theme.colors.partnerBorder,
+    padding: 14,
+    gap: 12,
+    ...theme.shadow.sm,
+  },
+  locIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: theme.colors.partnerPrimaryLight,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  locLabel: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: theme.colors.textTertiary,
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+    marginBottom: 2,
+  },
+  locAddress: {
+    fontSize: 13.5,
     fontWeight: '600',
-    marginBottom: 4,
+    color: theme.colors.text,
+    lineHeight: 18,
   },
-  email: {
-    fontSize: 16,
-    color: '#666',
-    marginBottom: 4,
+  coordinatesText: {
+    fontSize: 11.5,
+    color: theme.colors.textSecondary,
+    marginTop: 3,
+    fontVariant: ['tabular-nums'],
   },
-  phone: {
-    fontSize: 16,
-    color: '#666',
-  },
-  section: {
-    backgroundColor: 'white',
-    marginBottom: 20,
-    paddingHorizontal: 20,
+  editPinText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: theme.colors.partnerPrimaryDark,
   },
   sectionTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333',
-    marginVertical: 16,
+    fontSize: 13,
+    fontWeight: '800',
+    color: theme.colors.textTertiary,
+    letterSpacing: 0.5,
+    textTransform: 'uppercase',
+    marginHorizontal: 20,
+    marginTop: 20,
+    marginBottom: 8,
+  },
+  groupCard: {
+    marginHorizontal: 16,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: theme.colors.partnerBorder,
+    paddingHorizontal: 14,
+    ...theme.shadow.sm,
   },
   menuItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 16,
+    paddingVertical: 13,
     borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
+    borderBottomColor: '#F1F3F6',
+    gap: 12,
+  },
+  menuIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   menuText: {
-    flex: 1,
-    fontSize: 16,
-    color: '#333',
-    marginLeft: 16,
+    fontSize: 15,
+    fontWeight: '700',
+    color: theme.colors.text,
+  },
+  menuSub: {
+    fontSize: 12,
+    color: theme.colors.textSecondary,
+    marginTop: 1,
   },
   logoutButton: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#f44336',
-    marginHorizontal: 20,
-    paddingVertical: 16,
-    borderRadius: 12,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.2,
-    shadowRadius: 2,
+    gap: 8,
+    backgroundColor: theme.colors.partnerDangerLight,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    marginHorizontal: 16,
+    marginTop: 24,
+    height: 52,
+    borderRadius: 16,
   },
   logoutText: {
-    color: 'white',
-    fontSize: 16,
-    fontWeight: 'bold',
-    marginLeft: 8,
+    color: theme.colors.partnerDanger,
+    fontSize: 15,
+    fontWeight: '800',
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
+    backgroundColor: 'rgba(15, 23, 42, 0.35)',
+    justifyContent: 'flex-end',
   },
-  modalContent: {
-    backgroundColor: 'white',
-    padding: 20,
-    borderRadius: 20,
-    width: '80%',
-    alignItems: 'center',
+  modalSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: Platform.OS === 'ios' ? 34 : 24,
+  },
+  sheetHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#D5DBE3',
+    alignSelf: 'center',
+    marginBottom: 14,
   },
   modalTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    marginBottom: 16,
+    fontSize: 19,
+    fontWeight: '800',
+    color: theme.colors.text,
+    marginBottom: 14,
+  },
+  inputLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: theme.colors.text,
+    marginBottom: 6,
+    marginTop: 6,
   },
   input: {
-    width: '100%',
-    height: 40,
-    borderColor: 'gray',
+    backgroundColor: theme.colors.partnerCanvas,
     borderWidth: 1,
-    marginBottom: 12,
-    padding: 10,
+    borderColor: theme.colors.partnerBorder,
+    borderRadius: 12,
+    paddingHorizontal: 13,
+    height: 46,
+    fontSize: 14.5,
+    color: theme.colors.text,
+    marginBottom: 8,
   },
   modalActions: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    width: '100%',
+    gap: 12,
+    marginTop: 16,
   },
-  modalButton: {
-    backgroundColor: '#FF9800',
-    padding: 12,
-    borderRadius: 8,
+  cancelBtn: {
+    flex: 1,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: theme.colors.partnerCanvas,
+    borderWidth: 1,
+    borderColor: theme.colors.partnerBorder,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  modalButtonText: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: 'white',
+  cancelBtnText: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: theme.colors.textSecondary,
   },
-  locationDisplay: {
+  saveBtn: {
+    flex: 1.4,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: theme.colors.partnerPrimary,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  saveBtnText: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  notifRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 12,
+    gap: 10,
+    paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
+    borderBottomColor: '#F1F3F6',
   },
-  locationInfo: {
-    marginLeft: 10,
-  },
-  locationText: {
-    fontSize: 16,
-    color: '#333',
-    fontWeight: '600',
-  },
-  addressText: {
-    fontSize: 14,
-    color: '#666',
-    marginTop: 4,
-  },
-  coordinatesDisplay: {
-    flexDirection: 'row',
+  notifIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: theme.colors.partnerPrimaryLight,
+    justifyContent: 'center',
     alignItems: 'center',
-    marginTop: 10,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
   },
-  coordinatesText: {
+  notifText: {
+    flex: 1,
     fontSize: 14,
-    color: '#666',
-    marginLeft: 10,
+    color: theme.colors.text,
+    fontWeight: '500',
+  },
+  helpSub: {
+    fontSize: 14,
+    color: theme.colors.textSecondary,
+    marginBottom: 4,
+  },
+  helpEmail: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: theme.colors.partnerPrimaryDark,
+    marginBottom: 14,
+  },
+  helpFaqTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: theme.colors.text,
+    marginBottom: 6,
+  },
+  helpFaq: {
+    fontSize: 13.5,
+    color: theme.colors.textSecondary,
+    marginBottom: 4,
   },
 });
 
-export default VendorProfileScreen; 
+export default VendorProfileScreen;

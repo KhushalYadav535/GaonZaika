@@ -6,13 +6,14 @@ export const CONFIG = {
   GOOGLE_MAPS_API_KEY: null, // Replace with your actual Google Maps API key
 
   // API Base URL (auto-switch based on environment)
+  // Update the dev IP here when testing on a physical device via Expo Go
   API_BASE_URL: __DEV__
-    ? 'http://10.148.214.24:3000' // Local backend for development (no /api)
-    : 'https://gaonzaika.onrender.com/api', // Production backend (with /api)
+    ? 'http://192.168.1.2:3000/api' // Local backend for development (single source of truth)
+    : 'https://api.kaliasot.com/api', // Production backend
 
   // App Configuration
   APP_NAME: 'Gaon Zaika',
-  APP_VERSION: '1.0.0',
+  APP_VERSION: '1.4.0',
 
   // Location Configuration
   DEFAULT_LOCATION: {

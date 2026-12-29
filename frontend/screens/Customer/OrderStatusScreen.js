@@ -1,558 +1,847 @@
-import React, { useState, useEffect } from 'react';
+/**
+ * OrderStatusScreen — Live Order Tracker & History (Light Theme)
+ *
+ * Swiggy / Zomato inspired split live tracking + crisp past orders:
+ *  • Airy warm light gradient header with live pulsing emerald "Live Updates" pill
+ *  • Filter pills (All, Active, Delivered, Cancelled) with counts
+ *  • Active order hero white card: ETA headline, 5-step horizontal milestone timeline,
+ *    MapTrackerWebView in rounded 16px frame, soft-emerald rider card with 1-tap Call
+ *  • Past order cards with expo-image thumbnail, status chip, veg/non-veg rows,
+ *    expandable receipt summary, 1-tap Reorder & Rate Order pills
+ *  • Light-theme Rating bottom sheet, Cancel modal, Logged-out & Empty states
+ *  • Preserves 100% Socket.IO room subscriptions, GPS coords, push updates & API calls
+ */
+
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   FlatList,
   TouchableOpacity,
-  SafeAreaView,
   ActivityIndicator,
-  Modal,
-  TextInput,
   Alert,
+  StatusBar,
+  ScrollView,
+  RefreshControl,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
+import { MotiView } from 'moti';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useNavigation } from '@react-navigation/native';
 import apiService from '../../services/apiService';
 import usePushNotifications from '../../hooks/usePushNotifications';
-import { useNavigation } from '@react-navigation/native';
+import { theme } from '../../utils/theme';
+import { connectSocket, getSocket, joinOrderRoom, leaveOrderRoom } from '../../services/socketService';
+import { showToast } from '../../components/ToastProvider';
+import OrderStatusCard from '../../components/orders/OrderStatusCard';
+import OrderRateModal from '../../components/orders/OrderRateModal';
+import OrderCancelModal from '../../components/orders/OrderCancelModal';
+
+const normalizeCoords = (coords) => {
+  if (!coords) return null;
+  if (Array.isArray(coords) && coords.length >= 2) {
+    const lng = Number(coords[0]);
+    const lat = Number(coords[1]);
+    return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+  }
+  const lat = Number(coords.lat ?? coords.latitude);
+  const lng = Number(coords.lng ?? coords.longitude);
+  return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+};
+
+const C = {
+  canvas: theme?.colors?.canvas || '#F6F7F9',
+  cardBorder: theme?.colors?.cardBorder || '#ECEEF2',
+  text: theme?.colors?.text || '#0F172A',
+  textSec: theme?.colors?.textSecondary || '#5B6270',
+  textMuted: theme?.colors?.textTertiary || '#8E96A4',
+  primary: theme?.colors?.primary || '#FC8019',
+  primaryDeep: theme?.colors?.primaryDark || '#E26D07',
+  primarySoft: theme?.colors?.primaryLight || '#FFF4EB',
+  primaryBorder: '#FFD7B5',
+  emerald: theme?.colors?.martPrimary || '#0C831F',
+  emeraldSoft: theme?.colors?.martPrimaryLight || '#ECFBF4',
+  emeraldBorder: '#C6F0D6',
+};
 
 const OrderStatusScreen = () => {
+  const navigation = useNavigation();
   const [orders, setOrders] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
-  const { addNotificationListener } = usePushNotifications ? usePushNotifications() : { addNotificationListener: null };
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [notLoggedIn, setNotLoggedIn] = useState(false);
+  const [liveDriverCoords, setLiveDriverCoords] = useState({});
+  const joinedRoomsRef = useRef(new Set());
+
+  // Tabs: 'all' | 'active' | 'delivered' | 'cancelled'
+  const [activeTab, setActiveTab] = useState('all');
+  const [expandedOrderIds, setExpandedOrderIds] = useState(new Set());
+  const [failedImageIds, setFailedImageIds] = useState(new Set());
+
+  // Cancel order modal
   const [cancelModalVisible, setCancelModalVisible] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelOrderId, setCancelOrderId] = useState(null);
-  const [autoRefresh, setAutoRefresh] = useState(true); // Enable auto-refresh by default
-  const navigation = useNavigation();
-  const [notLoggedIn, setNotLoggedIn] = useState(false);
+
+  // Rating modal
+  const [rateModalVisible, setRateModalVisible] = useState(false);
+  const [ratingOrderId, setRatingOrderId] = useState(null);
+  const [ratingOrderMongoId, setRatingOrderMongoId] = useState(null);
+  const [selectedRating, setSelectedRating] = useState(0);
+  const [reviewText, setReviewText] = useState('');
+  const [selectedCompliments, setSelectedCompliments] = useState(new Set());
+  const [ratingLoading, setRatingLoading] = useState(false);
+
+  const { addNotificationListener } = usePushNotifications
+    ? usePushNotifications()
+    : { addNotificationListener: null };
 
   useEffect(() => {
     loadOrders();
-    
-    // Push notification listener
     let removeListener;
     if (addNotificationListener) {
       removeListener = addNotificationListener((notification) => {
-        if (notification?.data?.type === 'order_status_update') {
-          loadOrders();
-        }
+        if (notification?.data?.type === 'order_status_update') loadOrders(false);
       });
     }
     return () => {
       if (removeListener) removeListener();
     };
   }, []);
-  
-  // Auto-refresh effect - always refresh when enabled, regardless of order status
+
   useEffect(() => {
     if (!autoRefresh) return;
-    
-    // Polling every 15 seconds for real-time updates
+    // Socket.IO handles real-time updates; keep a lightweight 60s fallback poll when disconnected
     const interval = setInterval(() => {
-      loadOrders();
-    }, 15000); // 15 seconds for better real-time experience
-    
+      if (!getSocket()?.connected) loadOrders(false);
+    }, 60000);
     return () => clearInterval(interval);
   }, [autoRefresh]);
 
-  const loadOrders = async () => {
+  const loadOrders = async (showSpinner = true) => {
     try {
-      setLoading(true);
-      // Get customer ID from AsyncStorage or context
+      if (showSpinner) setLoading(true);
       const customerData = await AsyncStorage.getItem('customerData');
       const customerId = customerData ? JSON.parse(customerData).id : null;
-      
-      console.log('Loading orders for customer ID:', customerId);
-      
       if (!customerId) {
-        console.log('No customer ID available');
         setOrders([]);
         setNotLoggedIn(true);
-        // Optionally redirect to login after 2 seconds
-        setTimeout(() => {
-          navigation.reset({ index: 0, routes: [{ name: 'CustomerAuth' }] });
-        }, 2000);
         return;
       }
       setNotLoggedIn(false);
-      
       const response = await apiService.getOrders('customer', customerId);
-      console.log('Orders API response:', response.data);
-      console.log('Orders data:', response.data?.data);
-      console.log('Orders array length:', response.data?.data?.length);
-      
       if (response.data && response.data.success) {
-        const ordersData = response.data.data || [];
-        console.log('Setting orders:', ordersData);
-        setOrders(ordersData);
+        setOrders(response.data.data || []);
         setLastUpdated(new Date());
       } else {
-        console.log('API response not successful:', response.data);
         setOrders([]);
-        setLastUpdated(new Date());
       }
     } catch (error) {
       console.error('Error loading orders:', error);
-      console.error('Error details:', error.response?.data);
       setOrders([]);
-      setLastUpdated(new Date());
     } finally {
-      setLoading(false);
+      if (showSpinner) setLoading(false);
+      setRefreshing(false);
     }
   };
 
+  const onRefresh = () => {
+    setRefreshing(true);
+    loadOrders(false);
+  };
+
+  // Filtered Orders
+  const activeOrders = useMemo(
+    () =>
+      orders.filter((o) =>
+        ['Order Placed', 'Accepted', 'Preparing', 'Out for Delivery', 'Arriving Soon'].includes(
+          o.status
+        )
+      ),
+    [orders]
+  );
+
+  const deliveredOrders = useMemo(
+    () => orders.filter((o) => o.status === 'Delivered'),
+    [orders]
+  );
+
+  const cancelledOrders = useMemo(
+    () => orders.filter((o) => o.status === 'Cancelled'),
+    [orders]
+  );
+
+  // Stable key of active order IDs for Socket.IO room subscriptions
+  const activeRoomIdsKey = useMemo(
+    () =>
+      activeOrders
+        .map((o) => String(o._id))
+        .filter(Boolean)
+        .sort()
+        .join(','),
+    [activeOrders]
+  );
+
+  // Subscribe once to real-time order status and rider GPS events
+  useEffect(() => {
+    let mounted = true;
+    let activeSocket = null;
+
+    const handleOrderStatusUpdated = (payload) => {
+      if (!mounted || !payload?.status) return;
+      setOrders((prev) =>
+        prev.map((o) =>
+          String(o._id) === String(payload.orderMongoId) || o.orderId === payload.orderId
+            ? { ...o, status: payload.status }
+            : o
+        )
+      );
+      showToast(
+        `Order #${payload.orderId || ''} is now ${payload.status}`,
+        payload.status === 'Cancelled' ? 'warning' : 'success'
+      );
+      if (['Delivered', 'Cancelled'].includes(payload.status) || payload.deliveryPersonId) {
+        loadOrders(false);
+      }
+    };
+
+    const handleDeliveryLocationUpdated = (payload) => {
+      if (!mounted || !payload) return;
+      const lat = Number(payload.latitude);
+      const lng = Number(payload.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+      setLiveDriverCoords((prev) => {
+        const next = { ...prev };
+        if (payload.orderMongoId) next[String(payload.orderMongoId)] = { lat, lng };
+        if (payload.orderId) next[String(payload.orderId)] = { lat, lng };
+        return next;
+      });
+    };
+
+    (async () => {
+      const s = await connectSocket();
+      if (!mounted || !s) return;
+      activeSocket = s;
+      s.on('orderStatusUpdated', handleOrderStatusUpdated);
+      s.on('deliveryLocationUpdated', handleDeliveryLocationUpdated);
+    })();
+
+    return () => {
+      mounted = false;
+      if (activeSocket) {
+        activeSocket.off('orderStatusUpdated', handleOrderStatusUpdated);
+        activeSocket.off('deliveryLocationUpdated', handleDeliveryLocationUpdated);
+      }
+      joinedRoomsRef.current.forEach((roomId) => leaveOrderRoom(roomId));
+      joinedRoomsRef.current.clear();
+    };
+  }, []);
+
+  // Join/leave rooms as the set of active orders changes
+  useEffect(() => {
+    const desiredIds = new Set(activeRoomIdsKey ? activeRoomIdsKey.split(',') : []);
+    joinedRoomsRef.current.forEach((roomId) => {
+      if (!desiredIds.has(roomId)) {
+        leaveOrderRoom(roomId);
+        joinedRoomsRef.current.delete(roomId);
+      }
+    });
+    desiredIds.forEach((roomId) => {
+      if (!joinedRoomsRef.current.has(roomId)) {
+        joinOrderRoom(roomId);
+        joinedRoomsRef.current.add(roomId);
+      }
+    });
+  }, [activeRoomIdsKey]);
+
+  const displayedOrders = useMemo(() => {
+    switch (activeTab) {
+      case 'active':
+        return activeOrders;
+      case 'delivered':
+        return deliveredOrders;
+      case 'cancelled':
+        return cancelledOrders;
+      default:
+        return orders;
+    }
+  }, [activeTab, orders, activeOrders, deliveredOrders, cancelledOrders]);
+
+  const toggleExpand = (orderId) => {
+    setExpandedOrderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(orderId)) next.delete(orderId);
+      else next.add(orderId);
+      return next;
+    });
+  };
+
+  // ── Reorder handler ────────────────────────────────────────────────────────
+  const handleReorder = async (order) => {
+    try {
+      const restaurantId = order.restaurantId?._id || order.restaurantId;
+      const restaurantName = order.restaurantId?.name || order.restaurantName || 'Restaurant';
+
+      const cartItems = (order.items || []).map((item) => ({
+        id: item.menuItemId || item._id || item.id,
+        _id: item.menuItemId || item._id || item.id,
+        name: item.name,
+        price: item.price,
+        quantity: item.quantity || 1,
+        isVeg: item.isVeg !== undefined ? item.isVeg : true,
+        isAvailable: true,
+      }));
+
+      if (cartItems.length === 0) {
+        Alert.alert('Reorder Failed', 'No items found in this order.');
+        return;
+      }
+
+      Alert.alert(
+        'Reorder from ' + restaurantName,
+        `Would you like to add ${cartItems.length} item${cartItems.length > 1 ? 's' : ''} to your cart and open the menu?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Yes, Reorder',
+            onPress: () => {
+              navigation.navigate('RestaurantMenu', {
+                restaurant: order.restaurantId || { id: restaurantId, name: restaurantName },
+                restaurantId,
+                restaurantName,
+                reorderCart: cartItems,
+              });
+            },
+          },
+        ]
+      );
+    } catch {
+      Alert.alert('Notice', 'Unable to reorder at this time.');
+    }
+  };
+
+  // ── Cancellation ───────────────────────────────────────────────────────────
   const handleCancelOrder = (orderId) => {
     setCancelOrderId(orderId);
     setCancelReason('');
     setCancelModalVisible(true);
   };
+
   const confirmCancelOrder = async () => {
     if (!cancelReason.trim()) {
-      Alert.alert('Reason required', 'Please enter a reason for cancellation.');
+      Alert.alert('Reason Required', 'Please enter a brief cancellation reason.');
       return;
     }
     try {
       setLoading(true);
-      console.log('Cancelling order:', { orderId: cancelOrderId, reason: cancelReason });
-      
-      const response = await apiService.cancelOrder(cancelOrderId, cancelReason);
-      console.log('Cancel order response:', response.data);
-      
+      await apiService.cancelOrder(cancelOrderId, cancelReason);
       setCancelModalVisible(false);
       setCancelOrderId(null);
       setCancelReason('');
-      loadOrders();
-      Alert.alert('Order Cancelled', 'Your order has been cancelled.');
+      loadOrders(false);
+      Alert.alert('Order Cancelled', 'Your order has been cancelled successfully.');
     } catch (error) {
-      console.error('Error cancelling order:', error);
-      console.error('Error response:', error.response?.data);
-      console.error('Error status:', error.response?.status);
-      
-      let errorMessage = 'Failed to cancel order.';
-      if (error.response?.data?.message) {
-        errorMessage = error.response.data.message;
-      } else if (error.message) {
-        errorMessage = error.message;
-      }
-      
-      Alert.alert('Error', errorMessage);
+      const msg = error.response?.data?.message || 'Failed to cancel order.';
+      Alert.alert('Error', msg);
     } finally {
       setLoading(false);
     }
   };
 
-  const getStatusColor = (status) => {
-    switch (status) {
-      case 'Order Placed':
-        return '#FF9800';
-      case 'Accepted':
-        return '#2196F3';
-      case 'Preparing':
-        return '#9C27B0';
-      case 'Out for Delivery':
-        return '#FF5722';
-      case 'Delivered':
-        return '#4CAF50';
-      default:
-        return '#666';
+  // ── Rating Modal ───────────────────────────────────────────────────────────
+  const openRateModal = (order) => {
+    setRatingOrderId(order.orderId || order.id);
+    setRatingOrderMongoId(order._id || order.id);
+    setSelectedRating(0);
+    setReviewText('');
+    setSelectedCompliments(new Set());
+    setRateModalVisible(true);
+  };
+
+  const toggleCompliment = (chip) => {
+    setSelectedCompliments((prev) => {
+      const next = new Set(prev);
+      if (next.has(chip)) next.delete(chip);
+      else next.add(chip);
+      return next;
+    });
+  };
+
+  const submitRating = async () => {
+    if (selectedRating === 0) {
+      Alert.alert('Rating Required', 'Please tap a star to select a rating.');
+      return;
+    }
+    setRatingLoading(true);
+    try {
+      const complimentsText =
+        selectedCompliments.size > 0
+          ? `[Compliments: ${Array.from(selectedCompliments).join(', ')}]`
+          : '';
+      const finalReview = [complimentsText, reviewText.trim()].filter(Boolean).join('\n');
+
+      const res = await apiService.rateOrder(ratingOrderMongoId, selectedRating, finalReview);
+      if (res.data?.success) {
+        setRateModalVisible(false);
+        Alert.alert('Thank You!', 'Your feedback helps us serve you better.');
+        loadOrders(false);
+      } else {
+        Alert.alert('Notice', res.data?.message || 'Could not submit rating.');
+      }
+    } catch (err) {
+      const msg = err.response?.data?.message || 'Failed to submit rating';
+      Alert.alert('Error', msg);
+    } finally {
+      setRatingLoading(false);
     }
   };
 
-  const getStatusIcon = (status) => {
-    switch (status) {
-      case 'Order Placed':
-        return 'receipt';
-      case 'Accepted':
-        return 'check-circle';
-      case 'Preparing':
-        return 'restaurant';
-      case 'Out for Delivery':
-        return 'local-shipping';
-      case 'Delivered':
-        return 'done-all';
-      default:
-        return 'receipt';
-    }
+  const handleImageError = (orderKey) => {
+    setFailedImageIds((prev) => {
+      const next = new Set(prev);
+      next.add(orderKey);
+      return next;
+    });
   };
 
-  const renderOrder = ({ item }) => (
-    <TouchableOpacity style={styles.orderCard} activeOpacity={0.7}>
-      <View style={styles.orderHeader}>
-        <View style={styles.orderInfo}>
-          <Text style={styles.orderId}>#{item.orderId || 'N/A'}</Text>
-          <Text style={styles.restaurantName}>{item.restaurantName || 'Restaurant'}</Text>
-        </View>
-        <View style={[styles.statusBadge, { backgroundColor: getStatusColor(item.status) }]}>
-          <MaterialIcons name={getStatusIcon(item.status)} size={16} color="white" />
-          <Text style={styles.statusText}>{item.status || 'Unknown'}</Text>
-        </View>
-      </View>
-
-      <View style={styles.orderItems}>
-        {item.items && item.items.length > 0 ? (
-          item.items.map((orderItem, index) => (
-            <Text key={index} style={styles.orderItem}>
-              {orderItem.name || 'Item'} x{orderItem.quantity || 1}
-            </Text>
-          ))
-        ) : (
-          <Text style={styles.orderItem}>No items found</Text>
-        )}
-      </View>
-
-      <View style={styles.orderFooter}>
-        <View style={styles.orderDetails}>
-          <Text style={styles.orderDate}>
-            {item.timestamp ? new Date(item.timestamp).toLocaleDateString() : 'N/A'}
-          </Text>
-          <Text style={styles.orderTime}>
-            {item.timestamp ? new Date(item.timestamp).toLocaleTimeString() : 'N/A'}
-          </Text>
-        </View>
-        <Text style={styles.orderTotal}>₹{item.totalAmount || 0}</Text>
-      </View>
-      {/* Cancel button for eligible orders */}
-      {['Order Placed', 'Accepted', 'Preparing'].includes(item.status) && (
-        <TouchableOpacity
-          style={styles.cancelButton}
-          onPress={() => handleCancelOrder(item.id)}
-        >
-          <MaterialIcons name="cancel" size={20} color="#fff" />
-          <Text style={styles.cancelButtonText}>Cancel Order</Text>
-        </TouchableOpacity>
-      )}
-      {/* Show cancellation reason if cancelled */}
-      {item.status === 'Cancelled' && item.cancellationReason && (
-        <Text style={styles.cancelReasonText}>
-          Cancelled: {item.cancellationReason}
-        </Text>
-      )}
-    </TouchableOpacity>
+  // ── Individual Order Card ──────────────────────────────────────────────────
+  const renderOrderItem = ({ item, index }) => (
+    <OrderStatusCard
+      item={item}
+      index={index}
+      isExpanded={expandedOrderIds.has(item.id || item._id)}
+      isImageFailed={failedImageIds.has(String(item.id || item._id))}
+      restaurantCoords={
+        normalizeCoords(item.restaurantId?.location?.coordinates) ||
+        normalizeCoords(item.restaurantId?.address?.coordinates)
+      }
+      customerCoords={normalizeCoords(item.customerInfo?.deliveryDetails?.coordinates)}
+      driverCoords={liveDriverCoords[String(item._id)] || liveDriverCoords[item.orderId]}
+      onToggleExpand={toggleExpand}
+      onImageError={handleImageError}
+      onCancelOrder={handleCancelOrder}
+      onReorder={handleReorder}
+      onRateOrder={openRateModal}
+    />
   );
 
+  // ── Not Logged In State ───────────────────────────────────────────────────
   if (notLoggedIn) {
     return (
-      <SafeAreaView style={styles.container}>
-        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
-          <MaterialIcons name="error-outline" size={48} color="#FF9800" />
-          <Text style={{ fontSize: 18, color: '#666', marginTop: 16, textAlign: 'center' }}>
-            Please login to view your orders.
-          </Text>
+      <SafeAreaView style={s.safeContainer} edges={['top']}>
+        <StatusBar barStyle="dark-content" backgroundColor="#FFF2E5" />
+        <LinearGradient colors={['#FFF2E5', '#FFF9F4', C.canvas]} style={s.simpleHeaderGrad}>
+          <Text style={s.headerTitle}>My Orders</Text>
+        </LinearGradient>
+        <View style={s.emptyStateWrap}>
+          <View style={s.emptyStateCard}>
+            <View style={[s.emptyIllustrationCircle, { backgroundColor: C.primarySoft }]}>
+              <MaterialIcons name="lock-outline" size={38} color={C.primary} />
+            </View>
+            <Text style={s.emptyHeadline}>Sign In to View Orders</Text>
+            <Text style={s.emptyBody}>
+              Log in to your Gaon Zaika account to track live deliveries and reorder your favorites in one tap.
+            </Text>
+            <TouchableOpacity
+              style={s.primaryExploreBtn}
+              activeOpacity={0.9}
+              onPress={() => navigation.navigate('CustomerAuth')}
+            >
+              <Text style={s.primaryExploreBtnText}>Sign In Now</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       </SafeAreaView>
     );
   }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        <View style={styles.headerText}>
-          <Text style={styles.headerTitle}>My Orders</Text>
-          <Text style={styles.headerSubtitle}>Track your food delivery</Text>
-        </View>
-        <View style={styles.headerButtons}>
-          <TouchableOpacity 
-            style={[styles.headerButton, autoRefresh && styles.activeButton]} 
-            onPress={() => setAutoRefresh(!autoRefresh)}
-          >
-            <MaterialIcons 
-              name={autoRefresh ? "wifi" : "wifi-off"} 
-              size={20} 
-              color={autoRefresh ? "#4CAF50" : "white"} 
-            />
-          </TouchableOpacity>
-          <TouchableOpacity 
-            style={styles.headerButton} 
-            onPress={loadOrders}
-            disabled={loading}
-          >
-            <MaterialIcons name="refresh" size={20} color="white" />
-          </TouchableOpacity>
-        </View>
-      </View>
-      {lastUpdated && (
-        <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginVertical: 4 }}>
-          <Text style={{ color: '#888', fontSize: 12 }}>
-            Last updated: {lastUpdated.toLocaleTimeString()}
-          </Text>
-          {autoRefresh && (
-            <View style={{ marginLeft: 8, flexDirection: 'row', alignItems: 'center' }}>
-              <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#4CAF50', marginRight: 4 }} />
-              <Text style={{ color: '#4CAF50', fontSize: 10, fontWeight: 'bold' }}>LIVE</Text>
+    <SafeAreaView style={s.safeContainer} edges={['top']}>
+      <StatusBar barStyle="dark-content" backgroundColor="#FFF2E5" />
+
+      {/* ── Airy Light Gradient Header ──────────────────────────────────────── */}
+      <LinearGradient
+        colors={['#FFF2E5', '#FFF9F4', '#FFFFFF']}
+        style={s.headerContainer}
+      >
+        <View style={s.headerTopRow}>
+          <View style={{ flex: 1 }}>
+            <View style={s.titleWithPillRow}>
+              <Text style={s.headerTitle}>My Orders</Text>
+              <View style={[s.liveUpdatesPill, !autoRefresh && s.liveUpdatesPillOff]}>
+                <MotiView
+                  from={{ opacity: 0.45, scale: 0.85 }}
+                  animate={{ opacity: autoRefresh ? 1 : 0.4, scale: autoRefresh ? 1.1 : 0.9 }}
+                  transition={
+                    autoRefresh
+                      ? { type: 'timing', duration: 900, loop: true }
+                      : { type: 'timing', duration: 200 }
+                  }
+                  style={[
+                    s.livePulsingDot,
+                    { backgroundColor: autoRefresh ? C.emerald : C.textMuted },
+                  ]}
+                />
+                <Text
+                  style={[
+                    s.liveUpdatesText,
+                    { color: autoRefresh ? C.emerald : C.textSec },
+                  ]}
+                >
+                  Live Updates
+                </Text>
+              </View>
             </View>
-          )}
+            <Text style={s.headerSubtitle}>
+              {activeOrders.length > 0
+                ? `${activeOrders.length} active • ${orders.length} total`
+                : `${orders.length} total order${orders.length === 1 ? '' : 's'} placed`}
+              {lastUpdated ? ' • synced' : ''}
+            </Text>
+          </View>
+
+          <View style={s.headerActions}>
+            <TouchableOpacity
+              style={[s.iconButton, autoRefresh && s.iconButtonActive]}
+              onPress={() => setAutoRefresh(!autoRefresh)}
+              activeOpacity={0.8}
+            >
+              <MaterialIcons
+                name={autoRefresh ? 'sync' : 'sync-disabled'}
+                size={19}
+                color={autoRefresh ? C.primaryDeep : C.textSec}
+              />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={s.iconButton}
+              onPress={onRefresh}
+              activeOpacity={0.8}
+            >
+              <MaterialIcons name="refresh" size={19} color={C.text} />
+            </TouchableOpacity>
+          </View>
         </View>
-      )}
-      {loading ? (
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#4CAF50" />
-          <Text style={styles.loadingText}>Loading orders...</Text>
+
+        {/* Filter Pills Strip */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={s.filterTabsRow}
+        >
+          {[
+            { key: 'all', label: 'All', count: orders.length },
+            { key: 'active', label: 'Active', count: activeOrders.length, liveDot: activeOrders.length > 0 },
+            { key: 'delivered', label: 'Delivered', count: deliveredOrders.length },
+            { key: 'cancelled', label: 'Cancelled', count: cancelledOrders.length },
+          ].map((tab) => {
+            const active = activeTab === tab.key;
+            return (
+              <TouchableOpacity
+                key={tab.key}
+                style={[s.filterChip, active && s.filterChipActive]}
+                onPress={() => setActiveTab(tab.key)}
+                activeOpacity={0.85}
+              >
+                {tab.liveDot && (
+                  <View
+                    style={[
+                      s.activeDot,
+                      { backgroundColor: active ? '#FFFFFF' : C.emerald },
+                    ]}
+                  />
+                )}
+                <Text style={[s.filterChipText, active && s.filterChipTextActive]}>
+                  {tab.label} ({tab.count})
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      </LinearGradient>
+
+      {/* ── Body: Loading / Empty / Orders List ────────────────────────────── */}
+      {loading && orders.length === 0 ? (
+        <View style={s.loadingContainer}>
+          <ActivityIndicator size="large" color={C.primary} />
+          <Text style={s.loadingLabel}>Loading your orders...</Text>
         </View>
-      ) : orders.length === 0 ? (
-        <View style={styles.emptyState}>
-          <MaterialIcons name="receipt" size={64} color="#ccc" />
-          <Text style={styles.emptyTitle}>No Orders Yet</Text>
-          <Text style={styles.emptySubtitle}>
-            Start ordering delicious food from local restaurants
-          </Text>
+      ) : displayedOrders.length === 0 ? (
+        <View style={s.emptyStateWrap}>
+          <View style={s.emptyStateCard}>
+            <View style={s.emptyIllustrationCircle}>
+              <MaterialIcons name="receipt-long" size={38} color={C.primary} />
+            </View>
+            <Text style={s.emptyHeadline}>
+              {activeTab === 'all'
+                ? 'No Orders Placed Yet'
+                : `No ${activeTab.charAt(0).toUpperCase() + activeTab.slice(1)} Orders`}
+            </Text>
+            <Text style={s.emptyBody}>
+              {activeTab === 'all'
+                ? 'Fresh meals from local restaurants and essentials from Gaon Mart are just a tap away.'
+                : `You currently have no ${activeTab} orders right now.`}
+            </Text>
+            <TouchableOpacity
+              style={s.primaryExploreBtn}
+              activeOpacity={0.9}
+              onPress={() => navigation.navigate('Home')}
+            >
+              <MaterialIcons name="restaurant" size={17} color="#FFFFFF" />
+              <Text style={s.primaryExploreBtnText}>Browse Restaurants</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       ) : (
         <FlatList
-          data={orders}
-          renderItem={renderOrder}
-          keyExtractor={(item, index) => `${item.id}_${index}`}
-          contentContainerStyle={styles.ordersList}
+          data={displayedOrders}
+          renderItem={renderOrderItem}
+          keyExtractor={(item, index) => `${item.id || item._id}_${index}`}
+          contentContainerStyle={s.listPadding}
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              colors={[C.primary]}
+              tintColor={C.primary}
+            />
+          }
         />
       )}
-      {/* Cancel Order Modal */}
-      <Modal
+
+      {/* ── Cancel Order Modal (Light Theme) ────────────────────────────────── */}
+      <OrderCancelModal
         visible={cancelModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setCancelModalVisible(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Cancel Order</Text>
-            <TextInput
-              style={styles.modalInput}
-              placeholder="Enter cancellation reason"
-              value={cancelReason}
-              onChangeText={setCancelReason}
-              multiline
-            />
-            <View style={styles.modalActions}>
-              <TouchableOpacity style={styles.modalButton} onPress={confirmCancelOrder}>
-                <Text style={styles.modalButtonText}>Confirm</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.modalButton, { backgroundColor: '#ccc' }]} onPress={() => setCancelModalVisible(false)}>
-                <Text style={[styles.modalButtonText, { color: '#333' }]}>Cancel</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
+        reason={cancelReason}
+        onChangeReason={setCancelReason}
+        onClose={() => setCancelModalVisible(false)}
+        onConfirm={confirmCancelOrder}
+      />
+
+      {/* ── Rating Bottom Sheet Modal (Light Theme) ─────────────────────────── */}
+      <OrderRateModal
+        visible={rateModalVisible}
+        orderId={ratingOrderId}
+        selectedRating={selectedRating}
+        onSelectRating={setSelectedRating}
+        selectedCompliments={selectedCompliments}
+        onToggleCompliment={toggleCompliment}
+        reviewText={reviewText}
+        onChangeReviewText={setReviewText}
+        loading={ratingLoading}
+        onClose={() => setRateModalVisible(false)}
+        onSubmit={submitRating}
+      />
     </SafeAreaView>
   );
 };
 
-const styles = StyleSheet.create({
-  container: {
+const s = StyleSheet.create({
+  safeContainer: {
     flex: 1,
-    backgroundColor: '#f5f5f5',
+    backgroundColor: C.canvas,
   },
-  header: {
-    backgroundColor: '#4CAF50',
-    padding: 20,
-    paddingTop: 40,
+  simpleHeaderGrad: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 14,
+  },
+
+  // ── Header ──
+  headerContainer: {
+    paddingTop: 10,
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EEF0F4',
+  },
+  headerTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: 12,
+    gap: 10,
   },
-  headerText: {
-    flex: 1,
+  titleWithPillRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
   },
   headerTitle: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: 'white',
-    marginBottom: 4,
+    fontSize: 22,
+    fontWeight: '900',
+    color: C.text,
+    letterSpacing: -0.4,
   },
   headerSubtitle: {
-    fontSize: 16,
-    color: 'rgba(255, 255, 255, 0.8)',
+    fontSize: 12,
+    color: C.textSec,
+    marginTop: 2,
+    fontWeight: '500',
   },
-  headerButtons: {
+  liveUpdatesPill: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 5,
+    backgroundColor: C.emeraldSoft,
+    paddingHorizontal: 9,
+    paddingVertical: 3.5,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: C.emeraldBorder,
   },
-  headerButton: {
-    padding: 8,
-    marginLeft: 8,
-    borderRadius: 8,
-    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+  liveUpdatesPillOff: {
+    backgroundColor: C.canvas,
+    borderColor: C.cardBorder,
   },
-  activeButton: {
-    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+  livePulsingDot: {
+    width: 6.5,
+    height: 6.5,
+    borderRadius: 3.5,
   },
-  ordersList: {
-    padding: 16,
+  liveUpdatesText: {
+    fontSize: 10.5,
+    fontWeight: '800',
   },
-  orderCard: {
-    backgroundColor: 'white',
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 16,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-  },
-  orderHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: 12,
-  },
-  orderInfo: {
-    flex: 1,
-  },
-  orderId: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 4,
-  },
-  restaurantName: {
-    fontSize: 14,
-    color: '#666',
-  },
-  statusBadge: {
+  headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 12,
+    gap: 8,
   },
-  statusText: {
-    color: 'white',
-    fontSize: 12,
-    fontWeight: 'bold',
-    marginLeft: 4,
-  },
-  orderItems: {
-    marginBottom: 12,
-  },
-  orderItem: {
-    fontSize: 14,
-    color: '#333',
-    marginBottom: 2,
-  },
-  orderFooter: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  iconButton: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: '#e0e0e0',
-  },
-  orderDetails: {
-    flex: 1,
-  },
-  orderDate: {
-    fontSize: 12,
-    color: '#666',
-  },
-  orderTime: {
-    fontSize: 12,
-    color: '#666',
-  },
-  orderTotal: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#4CAF50',
-  },
-  emptyState: {
-    flex: 1,
     justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: C.cardBorder,
+  },
+  iconButtonActive: {
+    backgroundColor: C.primarySoft,
+    borderColor: C.primaryBorder,
+  },
+
+  // ── Filter Chips ──
+  filterTabsRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    padding: 32,
+    gap: 8,
+    paddingVertical: 2,
   },
-  emptyTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#333',
-    marginTop: 16,
-    marginBottom: 8,
+  filterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: 20,
+    backgroundColor: C.canvas,
+    borderWidth: 1,
+    borderColor: C.cardBorder,
   },
-  emptySubtitle: {
-    fontSize: 16,
-    color: '#666',
+  filterChipActive: {
+    backgroundColor: C.primary,
+    borderColor: C.primary,
+  },
+  filterChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: C.textSec,
+  },
+  filterChipTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+  },
+  activeDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+
+  listPadding: {
+    padding: 14,
+    paddingBottom: 110,
+  },
+
+  // ── Empty / Logged-out States ──
+  emptyStateWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  emptyStateCard: {
+    width: '100%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    padding: 28,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: C.cardBorder,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  emptyIllustrationCircle: {
+    width: 78,
+    height: 78,
+    borderRadius: 39,
+    backgroundColor: C.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  emptyHeadline: {
+    fontSize: 18.5,
+    fontWeight: '900',
+    color: C.text,
+    marginBottom: 6,
     textAlign: 'center',
-    lineHeight: 24,
   },
+  emptyBody: {
+    fontSize: 13,
+    color: C.textSec,
+    textAlign: 'center',
+    lineHeight: 19,
+    marginBottom: 22,
+  },
+  primaryExploreBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: C.primary,
+    paddingHorizontal: 22,
+    paddingVertical: 12.5,
+    borderRadius: 16,
+  },
+  primaryExploreBtnText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+
+  // ── Loading ──
   loadingContainer: {
     flex: 1,
+    alignItems: 'center',
     justifyContent: 'center',
-    alignItems: 'center',
+    gap: 10,
   },
-  loadingText: {
-    fontSize: 16,
-    color: '#666',
-    marginTop: 10,
-  },
-  cancelButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#E53935',
-    paddingVertical: 6,
-    paddingHorizontal: 14,
-    borderRadius: 8,
-    alignSelf: 'flex-end',
-    marginTop: 8,
-  },
-  cancelButtonText: {
-    color: '#fff',
-    fontWeight: 'bold',
-    marginLeft: 6,
-    fontSize: 15,
-  },
-  cancelReasonText: {
-    color: '#E53935',
-    fontStyle: 'italic',
-    marginTop: 6,
-    fontSize: 14,
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.4)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  modalContent: {
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    padding: 24,
-    width: '85%',
-    elevation: 6,
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    marginBottom: 12,
-    color: '#E53935',
-    textAlign: 'center',
-  },
-  modalInput: {
-    borderWidth: 1,
-    borderColor: '#ccc',
-    borderRadius: 8,
-    padding: 10,
-    minHeight: 60,
-    fontSize: 16,
-    marginBottom: 18,
-    textAlignVertical: 'top',
-  },
-  modalActions: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  modalButton: {
-    backgroundColor: '#E53935',
-    paddingVertical: 10,
-    paddingHorizontal: 24,
-    borderRadius: 8,
-  },
-  modalButtonText: {
-    color: '#fff',
-    fontWeight: 'bold',
-    fontSize: 16,
+  loadingLabel: {
+    fontSize: 13,
+    color: C.textSec,
+    fontWeight: '600',
   },
 });
 
-export default OrderStatusScreen; 
+export default OrderStatusScreen;

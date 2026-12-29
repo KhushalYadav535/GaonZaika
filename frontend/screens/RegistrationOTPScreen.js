@@ -5,13 +5,16 @@ import {
   StyleSheet,
   TextInput,
   TouchableOpacity,
-  SafeAreaView,
   Alert,
   Dimensions,
   ScrollView,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { setSecureToken } from '../services/secureStorage';
 import apiService from '../services/apiService';
 import { navigateAfterLogin } from '../utils/navigationUtils';
 import { initializeNotificationsAfterLogin } from '../utils/notificationUtils';
@@ -82,7 +85,7 @@ const RegistrationOTPScreen = ({ navigation, route }) => {
         switch (role) {
           case 'customer':
             await AsyncStorage.setItem('customerData', JSON.stringify(userData.user));
-            await AsyncStorage.setItem('customerToken', token);
+            await setSecureToken('customerToken', token);
             Alert.alert('Success', 'Registration successful!');
             await initializeNotificationsAfterLogin();
             navigateAfterLogin(navigation, 'CustomerTabs');
@@ -90,7 +93,7 @@ const RegistrationOTPScreen = ({ navigation, route }) => {
             
           case 'vendor':
             await AsyncStorage.setItem('vendorData', JSON.stringify(userData.user));
-            await AsyncStorage.setItem('vendorToken', token);
+            await setSecureToken('vendorToken', token);
             Alert.alert('Success', 'Registration successful!');
             await initializeNotificationsAfterLogin();
             navigateAfterLogin(navigation, 'VendorTabs');
@@ -98,7 +101,7 @@ const RegistrationOTPScreen = ({ navigation, route }) => {
             
           case 'delivery':
             await AsyncStorage.setItem('deliveryData', JSON.stringify(userData.user));
-            await AsyncStorage.setItem('deliveryToken', token);
+            await setSecureToken('deliveryToken', token);
             Alert.alert('Success', 'Registration successful!');
             await initializeNotificationsAfterLogin();
             navigateAfterLogin(navigation, 'DeliveryTabs');
@@ -162,11 +165,17 @@ const RegistrationOTPScreen = ({ navigation, route }) => {
         <View style={styles.placeholder} />
       </View>
 
-      <ScrollView 
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
       >
+        <ScrollView 
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
         <View style={styles.content}>
           <View style={styles.iconContainer}>
             <MaterialIcons name="email" size={80} color="#4CAF50" />
@@ -226,7 +235,8 @@ const RegistrationOTPScreen = ({ navigation, route }) => {
             <Text style={styles.backToRegisterText}>Back to Registration</Text>
           </TouchableOpacity>
         </View>
-      </ScrollView>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 };

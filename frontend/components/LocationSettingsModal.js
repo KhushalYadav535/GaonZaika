@@ -9,59 +9,106 @@ import {
   Alert,
   ActivityIndicator,
   ScrollView,
+  Dimensions,
+  Platform,
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import locationService from '../services/locationService';
+import { theme } from '../utils/theme';
+
+const { width, height } = Dimensions.get('window');
+const BRAND = theme?.colors?.primary || '#FC8019';
+
+const PRESET_CITIES = [
+  { name: 'Bhopal', locality: 'MP Nagar', lat: 23.2324, lng: 77.4344 },
+  { name: 'Indore', locality: 'Vijay Nagar', lat: 22.7533, lng: 75.8937 },
+  { name: 'Delhi NCR', locality: 'Connaught Place', lat: 28.6315, lng: 77.2167 },
+  { name: 'Mumbai', locality: 'Bandra West', lat: 19.0596, lng: 72.8295 },
+  { name: 'Bengaluru', locality: 'Indiranagar', lat: 12.9784, lng: 77.6408 },
+  { name: 'Lucknow', locality: 'Hazratganj', lat: 26.8467, lng: 80.9462 },
+  { name: 'Jaipur', locality: 'C-Scheme', lat: 26.9124, lng: 75.7873 },
+  { name: 'Hyderabad', locality: 'Hitec City', lat: 17.4474, lng: 78.3762 },
+];
+
+const RADIUS_OPTIONS = [5, 10, 15, 25, 50];
 
 const LocationSettingsModal = ({ visible, onClose, onLocationSet }) => {
   const [address, setAddress] = useState('');
+  const [locality, setLocality] = useState('');
+  const [city, setCity] = useState('');
   const [loading, setLoading] = useState(false);
   const [currentLocation, setCurrentLocation] = useState(null);
-  const [searchRadius, setSearchRadius] = useState('10');
+  const [searchRadius, setSearchRadius] = useState(10);
+  const [savedAddresses, setSavedAddresses] = useState([]);
 
   useEffect(() => {
     if (visible) {
-      loadCurrentLocation();
+      loadInitialData();
     }
   }, [visible]);
 
-  const loadCurrentLocation = async () => {
+  const loadInitialData = async () => {
     try {
-      const location = locationService.getCachedLocation();
-      if (location) {
-        setCurrentLocation(location);
-        const address = await locationService.getAddressFromLocation(
-          location.latitude,
-          location.longitude
-        );
-        if (address) {
-          setAddress(address);
+      // 1. Check saved delivery location
+      const savedLoc = await locationService.getSavedDeliveryLocation();
+      if (savedLoc) {
+        setCurrentLocation({ latitude: savedLoc.latitude, longitude: savedLoc.longitude });
+        setAddress(savedLoc.address || '');
+        setLocality(savedLoc.locality || '');
+        setCity(savedLoc.city || '');
+        if (savedLoc.searchRadius) setSearchRadius(savedLoc.searchRadius);
+      } else {
+        const loc = locationService.getCachedLocation();
+        if (loc) {
+          setCurrentLocation(loc);
+          resolveAddress(loc.latitude, loc.longitude);
         }
       }
+
+      // 2. Load customer addresses
+      const addresses = await locationService.getAddressesFromStorage();
+      if (Array.isArray(addresses)) {
+        setSavedAddresses(addresses);
+      }
     } catch (error) {
-      console.error('Error loading current location:', error);
+      console.error('Error loading location data:', error);
     }
   };
 
-  const getCurrentLocation = async () => {
+  const resolveAddress = async (lat, lng) => {
+    try {
+      const detailed = await locationService.getDetailedAddressFromLocation(lat, lng);
+      if (detailed) {
+        setLocality(detailed.locality);
+        setCity(detailed.city);
+        setAddress(detailed.fullAddress);
+        return detailed;
+      }
+      const rawAddress = await locationService.getAddressFromLocation(lat, lng);
+      if (rawAddress) {
+        setAddress(rawAddress);
+        setLocality(rawAddress.split(',')[0] || 'Current Location');
+      }
+    } catch (e) {
+      console.error('Address resolution error:', e);
+    }
+    return null;
+  };
+
+  const getCurrentGPSLocation = async () => {
     try {
       setLoading(true);
       const location = await locationService.getCurrentLocation();
-      
       if (location) {
         setCurrentLocation(location);
-        const address = await locationService.getAddressFromLocation(
-          location.latitude,
-          location.longitude
-        );
-        if (address) {
-          setAddress(address);
-        }
-        Alert.alert('Success', 'Location updated successfully!');
+        const resolved = await resolveAddress(location.latitude, location.longitude);
+        const locName = resolved?.locality || 'Current Location';
+        Alert.alert('Location Found', `📍 Detected: ${locName}`);
       }
     } catch (error) {
       console.error('Error getting current location:', error);
-      Alert.alert('Error', 'Failed to get current location. Please try again.');
+      Alert.alert('Location Error', 'Unable to detect your GPS position. Please enter address manually.');
     } finally {
       setLoading(false);
     }
@@ -69,169 +116,233 @@ const LocationSettingsModal = ({ visible, onClose, onLocationSet }) => {
 
   const searchByAddress = async () => {
     if (!address.trim()) {
-      Alert.alert('Error', 'Please enter an address');
+      Alert.alert('Enter Address', 'Please type an area or city name');
       return;
     }
 
     try {
       setLoading(true);
       const location = await locationService.getLocationFromAddress(address);
-      
       if (location) {
         setCurrentLocation(location);
-        Alert.alert('Success', 'Location found!');
+        const detailed = await resolveAddress(location.latitude, location.longitude);
+        Alert.alert('Location Found', `Found: ${detailed?.locality || address}`);
       } else {
-        Alert.alert('Error', 'Address not found. Please try a different address.');
+        Alert.alert('Not Found', 'Could not locate this address. Try selecting a nearby city.');
       }
     } catch (error) {
       console.error('Error searching address:', error);
-      Alert.alert('Error', 'Failed to find address. Please try again.');
+      Alert.alert('Search Error', 'Failed to search address. Please try again.');
     } finally {
       setLoading(false);
     }
   };
 
-  const saveLocation = () => {
+  const selectPresetCity = (cityObj) => {
+    setCurrentLocation({ latitude: cityObj.lat, longitude: cityObj.lng });
+    setLocality(cityObj.locality);
+    setCity(cityObj.name);
+    setAddress(`${cityObj.locality}, ${cityObj.name}`);
+  };
+
+  const selectSavedAddress = (item) => {
+    if (item.lat && item.lng) {
+      setCurrentLocation({ latitude: item.lat, longitude: item.lng });
+    }
+    setLocality(item.label || item.address?.split(',')[0] || 'Saved Address');
+    setAddress(item.address || '');
+  };
+
+  const saveAndApplyLocation = async () => {
     if (!currentLocation) {
-      Alert.alert('Error', 'Please set a location first');
+      Alert.alert('Set Location', 'Please select a city or use current GPS location first.');
       return;
     }
 
     const radius = parseFloat(searchRadius);
-    if (isNaN(radius) || radius < 1 || radius > 50) {
-      Alert.alert('Error', 'Please enter a valid search radius (1-50 km)');
+    if (isNaN(radius) || radius < 1 || radius > 100) {
+      Alert.alert('Invalid Radius', 'Please enter a search radius between 1 and 100 km.');
       return;
     }
 
-    onLocationSet({
+    const formattedLocality = locality || address.split(',')[0] || 'Selected Location';
+    const payload = {
       latitude: currentLocation.latitude,
       longitude: currentLocation.longitude,
-      address: address,
-      searchRadius: radius
-    });
+      address: address || formattedLocality,
+      locality: formattedLocality,
+      city: city || '',
+      searchRadius: radius,
+    };
+
+    // Save to AsyncStorage
+    await locationService.saveDeliveryLocation(payload);
+
+    // Pass to parent
+    if (onLocationSet) {
+      onLocationSet(payload);
+    }
     onClose();
-  };
-
-  const presetLocations = [
-    { name: 'Mumbai', lat: 19.0760, lng: 72.8777 },
-    { name: 'Delhi', lat: 28.7041, lng: 77.1025 },
-    { name: 'Bangalore', lat: 12.9716, lng: 77.5946 },
-    { name: 'Chennai', lat: 13.0827, lng: 80.2707 },
-    { name: 'Kolkata', lat: 22.5726, lng: 88.3639 },
-    { name: 'Hyderabad', lat: 17.3850, lng: 78.4867 },
-    { name: 'Pune', lat: 18.5204, lng: 73.8567 },
-    { name: 'Ahmedabad', lat: 23.0225, lng: 72.5714 },
-  ];
-
-  const selectPresetLocation = (preset) => {
-    setCurrentLocation({ latitude: preset.lat, longitude: preset.lng });
-    setAddress(preset.name);
   };
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.overlay}>
-        <View style={styles.content}>
-          <View style={styles.header}>
-            <Text style={styles.title}>Location Settings</Text>
-            <TouchableOpacity onPress={onClose} style={styles.closeButton}>
-              <MaterialIcons name="close" size={24} color="#666" />
-            </TouchableOpacity>
+      <View style={st.overlay}>
+        <View style={st.sheetContent}>
+          {/* Header */}
+          <View style={st.header}>
+            <View style={st.dragIndicator} />
+            <View style={st.headerRow}>
+              <View>
+                <Text style={st.headerTitle}>Select Delivery Location</Text>
+                <Text style={st.headerSubtitle}>Discover delicious Zaika around you</Text>
+              </View>
+              <TouchableOpacity onPress={onClose} style={st.closeBtn} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                <MaterialIcons name="close" size={22} color="#02060C" />
+              </TouchableOpacity>
+            </View>
           </View>
 
-          <ScrollView style={styles.scrollContent} showsVerticalScrollIndicator={false}>
-            {/* Current Location Section */}
-            <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Current Location</Text>
-              <TouchableOpacity 
-                onPress={getCurrentLocation} 
-                style={styles.locationButton}
-                disabled={loading}
-              >
-                <MaterialIcons name="my-location" size={20} color="#4CAF50" />
-                <Text style={styles.locationButtonText}>
-                  {loading ? 'Getting location...' : 'Use Current Location'}
-                </Text>
-                {loading && <ActivityIndicator size="small" color="#4CAF50" />}
+          <ScrollView style={st.scrollBody} showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 24 }}>
+            {/* 1. GPS Button */}
+            <TouchableOpacity
+              onPress={getCurrentGPSLocation}
+              style={st.gpsCard}
+              activeOpacity={0.88}
+              disabled={loading}
+            >
+              <LinearGradient colors={['#FFF4EB', '#FFEAD9']} style={st.gpsIconBox}>
+                {loading ? (
+                  <ActivityIndicator size="small" color={BRAND} />
+                ) : (
+                  <MaterialIcons name="my-location" size={22} color={BRAND} />
+                )}
+              </LinearGradient>
+              <View style={{ flex: 1 }}>
+                <Text style={st.gpsTitle}>Use Current Location</Text>
+                <Text style={st.gpsSub}>Using device GPS for pinpoint accuracy</Text>
+              </View>
+              <MaterialIcons name="arrow-forward-ios" size={14} color="#93959F" />
+            </TouchableOpacity>
+
+            {/* 2. Search Box */}
+            <View style={st.searchBoxContainer}>
+              <MaterialIcons name="search" size={20} color={BRAND} style={{ marginLeft: 12 }} />
+              <TextInput
+                style={st.searchInput}
+                value={address}
+                onChangeText={setAddress}
+                placeholder="Search area, landmark or colony..."
+                placeholderTextColor="#93959F"
+                returnKeyType="search"
+                onSubmitEditing={searchByAddress}
+              />
+              {address.length > 0 ? (
+                <TouchableOpacity onPress={() => setAddress('')} style={{ padding: 8 }}>
+                  <MaterialIcons name="close" size={18} color="#686B78" />
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity onPress={searchByAddress} style={st.searchSubmitBtn} activeOpacity={0.85}>
+                <Text style={st.searchSubmitText}>Find</Text>
               </TouchableOpacity>
             </View>
 
-            {/* Address Search Section */}
-            <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Search by Address</Text>
-              <View style={styles.addressContainer}>
-                <TextInput
-                  style={styles.addressInput}
-                  value={address}
-                  onChangeText={setAddress}
-                  placeholder="Enter address or landmark..."
-                  multiline
-                />
-                <TouchableOpacity 
-                  onPress={searchByAddress} 
-                  style={styles.searchButton}
-                  disabled={loading}
-                >
-                  <MaterialIcons name="search" size={20} color="white" />
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            {/* Preset Locations Section */}
-            <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Quick Select Cities</Text>
-              <View style={styles.presetGrid}>
-                {presetLocations.map((preset, index) => (
-                  <TouchableOpacity
-                    key={index}
-                    style={styles.presetButton}
-                    onPress={() => selectPresetLocation(preset)}
-                  >
-                    <Text style={styles.presetText}>{preset.name}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-
-            {/* Search Radius Section */}
-            <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Search Radius</Text>
-              <View style={styles.radiusContainer}>
-                <TextInput
-                  style={styles.radiusInput}
-                  value={searchRadius}
-                  onChangeText={setSearchRadius}
-                  placeholder="10"
-                  keyboardType="numeric"
-                />
-                <Text style={styles.radiusLabel}>kilometers</Text>
-              </View>
-              <Text style={styles.radiusHint}>
-                Restaurants within this distance will be shown
-              </Text>
-            </View>
-
-            {/* Current Location Display */}
+            {/* 3. Selected Location Badge */}
             {currentLocation && (
-              <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Selected Location</Text>
-                <View style={styles.locationDisplay}>
-                  <MaterialIcons name="location-on" size={16} color="#4CAF50" />
-                  <Text style={styles.locationText}>
-                    {address || `${currentLocation.latitude.toFixed(4)}, ${currentLocation.longitude.toFixed(4)}`}
-                  </Text>
+              <View style={st.selectedPillCard}>
+                <View style={st.selectedDot} />
+                <View style={{ flex: 1 }}>
+                  <Text style={st.selectedTitle}>Selected: {locality || 'Delivery Point'}</Text>
+                  <Text style={st.selectedAddress} numberOfLines={2}>{address || locality || 'Current Location'}</Text>
                 </View>
               </View>
             )}
+
+            {/* 4. Saved Addresses (if any) */}
+            {savedAddresses.length > 0 && (
+              <View style={st.sectionWrap}>
+                <Text style={st.sectionTitle}>SAVED ADDRESSES</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingVertical: 4 }}>
+                  {savedAddresses.map((sa, idx) => (
+                    <TouchableOpacity
+                      key={sa.id || idx}
+                      style={st.savedAddressCard}
+                      onPress={() => selectSavedAddress(sa)}
+                      activeOpacity={0.85}
+                    >
+                      <MaterialIcons
+                        name={sa.label?.toLowerCase() === 'home' ? 'home' : sa.label?.toLowerCase() === 'work' ? 'business' : 'place'}
+                        size={18}
+                        color={BRAND}
+                      />
+                      <View>
+                        <Text style={st.savedAddressLabel}>{sa.label || 'Saved'}</Text>
+                        <Text style={st.savedAddressText} numberOfLines={1}>{sa.address || 'Tap to select'}</Text>
+                      </View>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+            )}
+
+            {/* 5. Quick Cities */}
+            <View style={st.sectionWrap}>
+              <Text style={st.sectionTitle}>POPULAR CITIES & AREAS</Text>
+              <View style={st.cityGrid}>
+                {PRESET_CITIES.map((c, i) => {
+                  const isSelected = city === c.name || locality === c.locality;
+                  return (
+                    <TouchableOpacity
+                      key={i}
+                      style={[st.cityChip, isSelected && st.cityChipActive]}
+                      onPress={() => selectPresetCity(c)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={[st.cityChipName, isSelected && st.cityChipNameActive]}>{c.name}</Text>
+                      <Text style={[st.cityChipLoc, isSelected && st.cityChipLocActive]}>{c.locality}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+
+            {/* 6. Search Radius */}
+            <View style={st.sectionWrap}>
+              <View style={st.radiusHeaderRow}>
+                <Text style={st.sectionTitle}>SEARCH RADIUS</Text>
+                <Text style={st.radiusValueText}>{searchRadius} km</Text>
+              </View>
+              <Text style={st.radiusHint}>Show restaurants within this distance from delivery location</Text>
+              <View style={st.radiusChipsRow}>
+                {RADIUS_OPTIONS.map(r => {
+                  const active = searchRadius === r;
+                  return (
+                    <TouchableOpacity
+                      key={r}
+                      style={[st.radiusChip, active && st.radiusChipActive]}
+                      onPress={() => setSearchRadius(r)}
+                      activeOpacity={0.85}
+                    >
+                      <Text style={[st.radiusChipText, active && st.radiusChipTextActive]}>{r} km</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
           </ScrollView>
 
-          {/* Action Buttons */}
-          <View style={styles.actions}>
-            <TouchableOpacity onPress={onClose} style={[styles.button, styles.cancelButton]}>
-              <Text style={styles.cancelButtonText}>Cancel</Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={saveLocation} style={[styles.button, styles.saveButton]}>
-              <Text style={styles.saveButtonText}>Save Location</Text>
+          {/* Footer Action */}
+          <View style={st.footer}>
+            <TouchableOpacity style={st.saveBtn} onPress={saveAndApplyLocation} activeOpacity={0.9}>
+              <LinearGradient
+                colors={['#FF5200', '#FC8019']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={st.saveBtnGradient}
+              >
+                <MaterialIcons name="check-circle" size={20} color="#FFFFFF" />
+                <Text style={st.saveBtnText}>Confirm & View Restaurants</Text>
+              </LinearGradient>
             </TouchableOpacity>
           </View>
         </View>
@@ -240,165 +351,306 @@ const LocationSettingsModal = ({ visible, onClose, onLocationSet }) => {
   );
 };
 
-const styles = StyleSheet.create({
+const st = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    backgroundColor: 'rgba(2, 6, 12, 0.65)',
     justifyContent: 'flex-end',
   },
-  content: {
-    backgroundColor: 'white',
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    maxHeight: '80%',
+  sheetContent: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    maxHeight: height * 0.88,
+    overflow: 'hidden',
   },
   header: {
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F0F0F5',
+  },
+  dragIndicator: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#D1D5DB',
+    alignSelf: 'center',
+    marginBottom: 12,
+  },
+  headerRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: 20,
-    borderBottomWidth: 1,
-    borderBottomColor: '#eee',
   },
-  title: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#333',
+  headerTitle: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: '#02060C',
+    letterSpacing: -0.4,
   },
-  closeButton: {
-    padding: 4,
+  headerSubtitle: {
+    fontSize: 12,
+    color: '#686B78',
+    marginTop: 2,
   },
-  scrollContent: {
-    padding: 20,
+  closeBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#F1F2F6',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  section: {
-    marginBottom: 24,
+  scrollBody: {
+    paddingHorizontal: 20,
+    paddingTop: 16,
+  },
+
+  // GPS Card
+  gpsCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#FFE4D1',
+    borderRadius: 18,
+    padding: 12,
+    gap: 12,
+    shadowColor: BRAND,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 2,
+    marginBottom: 16,
+  },
+  gpsIconBox: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  gpsTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: BRAND,
+  },
+  gpsSub: {
+    fontSize: 11,
+    color: '#686B78',
+    marginTop: 2,
+  },
+
+  // Search Box
+  searchBoxContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F8F9FA',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 16,
+    height: 48,
+    marginBottom: 14,
+  },
+  searchInput: {
+    flex: 1,
+    paddingHorizontal: 10,
+    fontSize: 13,
+    color: '#02060C',
+    fontWeight: '600',
+  },
+  searchSubmitBtn: {
+    backgroundColor: BRAND,
+    paddingHorizontal: 14,
+    height: 36,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 6,
+  },
+  searchSubmitText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+
+  // Selected Location Pill Card
+  selectedPillCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 16,
+  },
+  selectedDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#0F8A3C',
+    marginTop: 4,
+  },
+  selectedTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#0F8A3C',
+  },
+  selectedAddress: {
+    fontSize: 11,
+    color: '#4B5563',
+    marginTop: 2,
+    lineHeight: 15,
+  },
+
+  // Sections
+  sectionWrap: {
+    marginBottom: 18,
   },
   sectionTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 12,
+    fontSize: 11,
+    fontWeight: '900',
+    color: '#9CA3AF',
+    letterSpacing: 1,
+    marginBottom: 8,
   },
-  locationButton: {
+  savedAddressCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#f0f8f0',
-    padding: 16,
-    borderRadius: 8,
+    gap: 8,
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#4CAF50',
+    borderColor: '#E5E7EB',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    maxWidth: width * 0.65,
   },
-  locationButtonText: {
-    marginLeft: 8,
-    fontSize: 16,
-    color: '#4CAF50',
-    fontWeight: '500',
+  savedAddressLabel: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#02060C',
   },
-  addressContainer: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
+  savedAddressText: {
+    fontSize: 10,
+    color: '#686B78',
+    marginTop: 1,
   },
-  addressInput: {
-    flex: 1,
-    borderWidth: 1,
-    borderColor: '#ddd',
-    borderRadius: 8,
-    padding: 12,
-    fontSize: 16,
-    minHeight: 48,
-    textAlignVertical: 'top',
-  },
-  searchButton: {
-    backgroundColor: '#4CAF50',
-    padding: 12,
-    borderRadius: 8,
-    marginLeft: 8,
-    minWidth: 48,
-    alignItems: 'center',
-  },
-  presetGrid: {
+
+  // City Grid
+  cityGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
   },
-  presetButton: {
-    backgroundColor: '#f5f5f5',
-    paddingHorizontal: 16,
+  cityChip: {
+    paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 20,
+    borderRadius: 14,
+    backgroundColor: '#F9FAFB',
     borderWidth: 1,
-    borderColor: '#ddd',
-  },
-  presetText: {
-    fontSize: 14,
-    color: '#333',
-  },
-  radiusContainer: {
-    flexDirection: 'row',
+    borderColor: '#E5E7EB',
     alignItems: 'center',
   },
-  radiusInput: {
-    borderWidth: 1,
-    borderColor: '#ddd',
-    borderRadius: 8,
-    padding: 12,
-    fontSize: 16,
-    width: 80,
-    textAlign: 'center',
+  cityChipActive: {
+    backgroundColor: '#FFF4EB',
+    borderColor: BRAND,
   },
-  radiusLabel: {
-    marginLeft: 8,
-    fontSize: 16,
-    color: '#666',
+  cityChipName: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#1F2937',
+  },
+  cityChipNameActive: {
+    color: BRAND,
+  },
+  cityChipLoc: {
+    fontSize: 10,
+    color: '#9CA3AF',
+    marginTop: 1,
+  },
+  cityChipLocActive: {
+    color: BRAND,
+    fontWeight: '700',
+  },
+
+  // Radius Section
+  radiusHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  radiusValueText: {
+    fontSize: 12,
+    fontWeight: '900',
+    color: BRAND,
   },
   radiusHint: {
+    fontSize: 11,
+    color: '#686B78',
+    marginBottom: 10,
+  },
+  radiusChipsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  radiusChip: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: '#F3F4F6',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  radiusChipActive: {
+    backgroundColor: BRAND,
+    borderColor: BRAND,
+  },
+  radiusChipText: {
     fontSize: 12,
-    color: '#999',
-    marginTop: 4,
+    fontWeight: '800',
+    color: '#374151',
   },
-  locationDisplay: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#f9f9f9',
-    padding: 12,
-    borderRadius: 8,
+  radiusChipTextActive: {
+    color: '#FFFFFF',
   },
-  locationText: {
-    marginLeft: 8,
-    fontSize: 14,
-    color: '#333',
-    flex: 1,
-  },
-  actions: {
-    flexDirection: 'row',
-    padding: 20,
+
+  // Footer
+  footer: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: Platform.OS === 'ios' ? 30 : 16,
     borderTopWidth: 1,
-    borderTopColor: '#eee',
-    gap: 12,
+    borderTopColor: '#F0F0F5',
+    backgroundColor: '#FFFFFF',
   },
-  button: {
-    flex: 1,
-    paddingVertical: 12,
-    borderRadius: 8,
+  saveBtn: {
+    borderRadius: 16,
+    overflow: 'hidden',
+    shadowColor: BRAND,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  saveBtnGradient: {
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 14,
   },
-  cancelButton: {
-    backgroundColor: '#f5f5f5',
-  },
-  cancelButtonText: {
-    fontSize: 16,
-    color: '#666',
-    fontWeight: '500',
-  },
-  saveButton: {
-    backgroundColor: '#4CAF50',
-  },
-  saveButtonText: {
-    fontSize: 16,
-    color: 'white',
-    fontWeight: '500',
+  saveBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '900',
+    letterSpacing: 0.2,
   },
 });
 
-export default LocationSettingsModal; 
+export default LocationSettingsModal;

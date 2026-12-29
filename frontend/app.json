@@ -2,22 +2,17 @@
   "expo": {
     "name": "Gaon Zaika",
     "slug": "gaon-zaika",
-    "version": "1.2.0",
+    "version": "1.4.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "splash": {
-      "image": "./assets/splash.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
-    },
     "assetBundlePatterns": [
       "**/*"
     ],
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.gaonzaika.app",
-      "buildNumber": "10",
+      "buildNumber": "20",
       "infoPlist": {
         "NSCameraUsageDescription": "This app uses camera to take photos of food items",
         "NSLocationWhenInUseUsageDescription": "This app uses location to find nearby restaurants",
@@ -30,7 +25,8 @@
         "backgroundColor": "#FFFFFF"
       },
       "package": "com.gaonzaika.app",
-      "versionCode": 10,
+      "versionCode": 21,
+      "googleServicesFile": "./google-services.json",
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.ACCESS_FINE_LOCATION",
@@ -51,23 +47,54 @@
               "scheme": "gaonzaika"
             }
           ],
-          "category": ["BROWSABLE", "DEFAULT"]
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
         }
       ]
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/icon.png"
     },
     "plugins": [
       "expo-image-picker",
       [
         "expo-notifications",
         {
-          "color": "#ffffff"
+          "icon": "./assets/notification-icon.png",
+          "color": "#FF6B35",
+          "sounds": []
         }
       ],
       "expo-location",
-      "expo-camera"
+      "expo-camera",
+      [
+        "react-native-google-mobile-ads",
+        {
+          "androidAppId": "ca-app-pub-9405038825734273~3806650154",
+          "iosAppId": "ca-app-pub-9405038825734273~3806650154"
+        }
+      ],
+      "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#ffffff"
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "compileSdkVersion": 37,
+            "targetSdkVersion": 36,
+            "buildToolsVersion": "37.0.0"
+          }
+        }
+      ]
     ],
     "extra": {
       "eas": {
@@ -76,4 +103,4 @@
     },
     "owner": "khushalyadav535"
   }
-} 
+}

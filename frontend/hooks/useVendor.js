@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { removeSecureToken } from '../services/secureStorage';
 
 export const useVendor = () => {
   const [vendorData, setVendorData] = useState(null);
@@ -25,7 +26,7 @@ export const useVendor = () => {
   const clearVendorData = async () => {
     try {
       await AsyncStorage.removeItem('vendorData');
-      await AsyncStorage.removeItem('vendorToken');
+      await removeSecureToken('vendorToken');
       setVendorData(null);
     } catch (error) {
       console.error('Error clearing vendor data:', error);
@@ -39,6 +40,7 @@ export const useVendor = () => {
     vendorName: vendorData?.name,
     vendorEmail: vendorData?.email,
     vendorPhone: vendorData?.phone,
+    vendorType: vendorData?.vendorType,
     restaurant: vendorData?.restaurant,
     clearVendorData,
     reloadVendorData: loadVendorData

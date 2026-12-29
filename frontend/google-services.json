@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "896129914086",
+    "project_id": "gaonzaika-82b16",
+    "storage_bucket": "gaonzaika-82b16.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:896129914086:android:3b0eef1f53573773d15727",
+        "android_client_info": {
+          "package_name": "com.gaonzaika.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAKed0XtvJyXSdCLBESuqHg0QII905d_jw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

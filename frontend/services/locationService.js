@@ -192,13 +192,10 @@ class LocationService {
    * @returns {string} Formatted distance string
    */
   formatDistance(distanceKm) {
-    if (distanceKm < 1) {
-      return `${Math.round(distanceKm * 1000)}m`;
-    } else if (distanceKm < 10) {
-      return `${distanceKm.toFixed(1)}km`;
-    } else {
-      return `${Math.round(distanceKm)}km`;
+    if (distanceKm === undefined || distanceKm === null || isNaN(distanceKm)) {
+      return '1.00 km';
     }
+    return `${Number(distanceKm).toFixed(2)} km`;
   }
 
   /**
@@ -242,7 +239,7 @@ class LocationService {
       const addressData = {
         id: Date.now().toString(),
         label: label,
-        address: address || `${location.latitude.toFixed(4)}, ${location.longitude.toFixed(4)}`,
+        address: address || 'Current Location',
         lat: location.latitude,
         lng: location.longitude,
         isDefault: false,
@@ -317,7 +314,7 @@ class LocationService {
       return {
         id: 'current-location',
         label: 'Current Location',
-        address: address || `${location.latitude.toFixed(4)}, ${location.longitude.toFixed(4)}`,
+        address: address || 'Current Location',
         lat: location.latitude,
         lng: location.longitude,
         isCurrent: true,
@@ -326,6 +323,66 @@ class LocationService {
     } catch (error) {
       console.error('Error getting current location as address:', error);
       return null;
+    }
+  }
+
+  /**
+   * Get detailed address including locality, city, and formatted string
+   * @param {number} latitude
+   * @param {number} longitude
+   * @returns {Promise<Object|null>}
+   */
+  async getDetailedAddressFromLocation(latitude, longitude) {
+    try {
+      const results = await Location.reverseGeocodeAsync({
+        latitude,
+        longitude,
+      });
+
+      if (results && results.length > 0) {
+        const item = results[0];
+        const locality = item.name || item.district || item.street || item.subregion || item.city || 'Current Location';
+        const city = item.city || item.subregion || item.region || '';
+        const fullAddress = [item.name, item.street, item.district, item.city, item.region, item.postalCode]
+          .filter(Boolean)
+          .filter((val, idx, arr) => arr.indexOf(val) === idx)
+          .join(', ');
+
+        return {
+          locality,
+          city,
+          fullAddress: fullAddress || `${locality}, ${city}`.trim(),
+          raw: item,
+        };
+      }
+      return null;
+    } catch (error) {
+      console.error('Error in getDetailedAddressFromLocation:', error);
+      return null;
+    }
+  }
+
+  /**
+   * Get saved delivery location from AsyncStorage
+   */
+  async getSavedDeliveryLocation() {
+    try {
+      const saved = await AsyncStorage.getItem('customerDeliveryLocation');
+      return saved ? JSON.parse(saved) : null;
+    } catch (e) {
+      console.error('Error reading customerDeliveryLocation:', e);
+      return null;
+    }
+  }
+
+  /**
+   * Save delivery location to AsyncStorage
+   */
+  async saveDeliveryLocation(locationData) {
+    try {
+      await AsyncStorage.setItem('customerDeliveryLocation', JSON.stringify(locationData));
+    } catch (e) {
+      console.error('Error saving customerDeliveryLocation:', e);
     }
   }
 }
@@ -386,32 +443,41 @@ export const getVendorLocation = async () => {
  */
 export const getAddressFromCoordinates = async (latitude, longitude) => {
   try {
-    // Check if Google Maps API key is available
+    // 1. Use Expo built-in reverse geocode (native, free, reliable)
+    const results = await Location.reverseGeocodeAsync({ latitude, longitude });
+    if (results && results.length > 0) {
+      const item = results[0];
+      const parts = [
+        item.name,
+        item.street,
+        item.district,
+        item.city || item.subregion,
+        item.region,
+        item.postalCode
+      ].filter(Boolean).filter((val, idx, arr) => arr.indexOf(val) === idx);
+      if (parts.length > 0) {
+        return parts.join(', ');
+      }
+    }
+
+    // 2. Check if Google Maps API key is available
     const GOOGLE_MAPS_API_KEY = getGoogleMapsApiKey();
-    
-    if (!GOOGLE_MAPS_API_KEY) {
-      console.warn('Google Maps API key not found. Returning coordinates as address.');
-      return `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
+    if (GOOGLE_MAPS_API_KEY) {
+      const response = await fetch(
+        `https://maps.googleapis.com/maps/api/geocode/json?latlng=${latitude},${longitude}&key=${GOOGLE_MAPS_API_KEY}`
+      );
+      if (response.ok) {
+        const data = await response.json();
+        if (data.results && data.results.length > 0) {
+          return data.results[0].formatted_address;
+        }
+      }
     }
-    
-    const response = await fetch(
-      `https://maps.googleapis.com/maps/api/geocode/json?latlng=${latitude},${longitude}&key=${GOOGLE_MAPS_API_KEY}`
-    );
-    
-    if (!response.ok) {
-      throw new Error('Geocoding request failed');
-    }
-    
-    const data = await response.json();
-    
-    if (data.results && data.results.length > 0) {
-      return data.results[0].formatted_address;
-    }
-    
-    return `${latitude}, ${longitude}`;
+
+    return 'Current Location';
   } catch (error) {
     console.error('Error getting address from coordinates:', error);
-    return `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
+    return 'Current Location';
   }
 };
 

@@ -1,110 +1,91 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
-	View,
-	Text,
-	StyleSheet,
-	ScrollView,
-	TextInput,
-	TouchableOpacity,
-	SafeAreaView,
-	Alert,
-	ActivityIndicator,
-	StatusBar,
-	Animated,
-	Dimensions
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TextInput,
+  TouchableOpacity,
+  Alert,
+  ActivityIndicator,
+  StatusBar,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Location from 'expo-location';
+import { theme } from '../../utils/theme';
+
+const ADDRESS_TYPES = [
+  { key: 'Home', icon: 'home' },
+  { key: 'Work', icon: 'work' },
+  { key: 'Other', icon: 'place' },
+];
+
+const STEPS = ['Cart', 'Address', 'Place'];
 
 const DeliveryInfoScreen = ({ route, navigation }) => {
-  const { restaurant, cart } = route.params;
+  const { restaurant, cart } = route.params || {};
   const [loading, setLoading] = useState(false);
-  const [gettingLocation, setGettingLocation] = useState(false);
-  const [fadeAnim] = useState(new Animated.Value(0));
-  const [slideAnim] = useState(new Animated.Value(50));
-  const [scaleAnim] = useState(new Animated.Value(0.9));
-  
+  const [focusedField, setFocusedField] = useState(null);
   const [deliveryInfo, setDeliveryInfo] = useState({
     name: '',
     phone: '',
     houseNumber: '',
     areaOrVillage: '',
     additionalInstructions: '',
-    addressType: 'Home'
+    addressType: 'Home',
   });
 
   useEffect(() => {
     loadSavedDeliveryInfo();
-    // Start animations
-    Animated.parallel([
-      Animated.timing(fadeAnim, {
-        toValue: 1,
-        duration: 800,
-        useNativeDriver: true,
-      }),
-      Animated.timing(slideAnim, {
-        toValue: 0,
-        duration: 800,
-        useNativeDriver: true,
-      }),
-      Animated.timing(scaleAnim, {
-        toValue: 1,
-        duration: 800,
-        useNativeDriver: true,
-      }),
-    ]).start();
   }, []);
 
   const loadSavedDeliveryInfo = async () => {
     try {
+      let populated = {};
       const savedInfo = await AsyncStorage.getItem('lastDeliveryInfo');
       if (savedInfo) {
-        const parsedInfo = JSON.parse(savedInfo);
-        setDeliveryInfo(prev => ({ ...prev, ...parsedInfo }));
+        populated = { ...populated, ...JSON.parse(savedInfo) };
       }
+
+      // Check customerData for name and phone fallback
+      const cd = await AsyncStorage.getItem('customerData');
+      if (cd) {
+        const parsedCd = JSON.parse(cd);
+        if (!populated.name && parsedCd.name) populated.name = parsedCd.name;
+        if (!populated.phone && parsedCd.phone) populated.phone = parsedCd.phone;
+      }
+
+      // Check customer delivery location from home screen
+      const savedLoc = await AsyncStorage.getItem('customerDeliveryLocation');
+      if (savedLoc) {
+        const parsedLoc = JSON.parse(savedLoc);
+        if (!populated.areaOrVillage) {
+          populated.areaOrVillage = parsedLoc.locality || parsedLoc.address?.split(',')[0] || '';
+        }
+      }
+
+      setDeliveryInfo(prev => ({ ...prev, ...populated }));
     } catch (error) {
       console.error('Error loading saved delivery info:', error);
     }
   };
 
-  const getCurrentLocation = async () => {
-    setGettingLocation(true);
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        Alert.alert('Permission Denied', 'Location permission is required to get your current location.');
-        return;
-      }
-
-      const location = await Location.getCurrentPositionAsync({});
-      const { latitude, longitude } = location.coords;
-      
-      // Get address from coordinates
-      const addressResponse = await Location.reverseGeocodeAsync({
-        latitude,
-        longitude
-      });
-
-      if (addressResponse.length > 0) {
-        const address = addressResponse[0];
-        setDeliveryInfo(prev => ({
-          ...prev,
-          area: address.district || '',
-          city: address.city || '',
-          state: address.region || '',
-          pincode: address.postalCode || '',
-          address: `${address.street || ''} ${address.name || ''}`.trim()
-        }));
-      }
-    } catch (error) {
-      console.error('Error getting location:', error);
-      Alert.alert('Error', 'Could not get your current location. Please enter address manually.');
-    } finally {
-      setGettingLocation(false);
-    }
-  };
+  const billSummary = useMemo(() => {
+    const itemsList = Array.isArray(cart)
+      ? cart
+      : cart && typeof cart === 'object'
+      ? Object.values(cart)
+      : [];
+    const count = itemsList.reduce((sum, item) => sum + Number(item?.quantity || 1), 0);
+    const subtotal = itemsList.reduce(
+      (sum, item) => sum + Number(item?.price || 0) * Number(item?.quantity || 1),
+      0
+    );
+    return { count, subtotal };
+  }, [cart]);
 
   const validateForm = () => {
     if (!deliveryInfo.name.trim()) {
@@ -132,18 +113,10 @@ const DeliveryInfoScreen = ({ route, navigation }) => {
 
   const handleContinue = async () => {
     if (!validateForm()) return;
-
     setLoading(true);
     try {
-      // Save delivery info for future use
       await AsyncStorage.setItem('lastDeliveryInfo', JSON.stringify(deliveryInfo));
-      
-      // Navigate to cart screen with enhanced delivery info
-      navigation.navigate('Cart', {
-        restaurant,
-        cart,
-        deliveryInfo
-      });
+      navigation.navigate('Cart', { restaurant, cart, deliveryInfo });
     } catch (error) {
       console.error('Error saving delivery info:', error);
       Alert.alert('Error', 'Failed to save delivery information.');
@@ -152,282 +125,342 @@ const DeliveryInfoScreen = ({ route, navigation }) => {
     }
   };
 
-  const updateDeliveryInfo = (field, value) => {
+  const updateDeliveryInfo = (field, value) =>
     setDeliveryInfo(prev => ({ ...prev, [field]: value }));
-  };
+
+  const inputIconColor = (field) =>
+    focusedField === field ? theme.colors.primary : theme.colors.textTertiary;
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#1565C0" translucent={false} />
-      <Animated.View 
-        style={[
-          styles.header,
-          {
-            opacity: fadeAnim,
-            transform: [{ translateY: slideAnim }]
-          }
-        ]}
-      >
-        <LinearGradient
-          colors={['#1565C0', '#2196F3', '#1976D2']}
-          style={styles.headerGradient}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
+    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
+      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+
+      {/* Crisp white header with step progress pill */}
+      <View style={styles.header}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.backBtn}
+          activeOpacity={0.8}
         >
-          <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backButton}>
-            <MaterialIcons name="arrow-back" size={24} color="white" />
-          </TouchableOpacity>
+          <MaterialIcons name="arrow-back" size={22} color={theme.colors.text} />
+        </TouchableOpacity>
+        <View style={styles.headerCenter}>
           <Text style={styles.headerTitle}>Delivery Address</Text>
-          <View style={styles.placeholder} />
-        </LinearGradient>
-      </Animated.View>
-
-                   <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-        <Animated.View 
-          style={[
-            styles.infoCard,
-            {
-              opacity: fadeAnim,
-              transform: [{ translateY: slideAnim }, { scale: scaleAnim }]
-            }
-          ]}
-        >
-          <LinearGradient
-            colors={['#E3F2FD', '#F8FBFF']}
-            style={styles.infoCardGradient}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-          >
-            <View style={styles.cardIconContainer}>
-              <MaterialIcons name="location-on" size={24} color="#2196F3" />
-            </View>
-            <Text style={styles.cardTitle}>
-              Help delivery personnel find you easily
+          {restaurant?.name ? (
+            <Text style={styles.headerSubtitle} numberOfLines={1}>
+              {restaurant.name}
             </Text>
-            <Text style={styles.cardSubtitle}>
-              Provide detailed information to ensure smooth delivery
-            </Text>
-          </LinearGradient>
-        </Animated.View>
+          ) : null}
+        </View>
+        <View style={{ width: 40 }} />
+      </View>
 
-                         {/* Address Type Chips */}
-        <Animated.View 
-          style={[
-            styles.typeContainer,
-            {
-              opacity: fadeAnim,
-              transform: [{ translateY: slideAnim }]
-            }
-          ]}
-        >
-          <Text style={styles.typeLabel}>Address Type</Text>
-          <View style={styles.typeRow}>
-            {['Home', 'Work', 'Other'].map((type) => (
-              <TouchableOpacity
-                key={type}
-                style={[
-                  styles.typeChip,
-                  deliveryInfo.addressType === type && styles.typeChipSelected
-                ]}
-                activeOpacity={0.8}
-                onPress={() => updateDeliveryInfo('addressType', type)}
-              >
-                <LinearGradient
-                  colors={deliveryInfo.addressType === type 
-                    ? ['#2196F3', '#1976D2'] 
-                    : ['#F8FBFF', '#E3F2FD']
-                  }
-                  style={styles.typeChipGradient}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                >
-                  <MaterialIcons
-                    name={type === 'Home' ? 'home' : type === 'Work' ? 'work' : 'place'}
-                    size={18}
-                    color={deliveryInfo.addressType === type ? 'white' : '#2196F3'}
-                  />
+      {/* Step progress strip */}
+      <View style={styles.progressBarWrap}>
+        <View style={styles.progressPill}>
+          {STEPS.map((step, idx) => {
+            const isActive = idx === 1;
+            const isDone = idx === 0;
+            return (
+              <React.Fragment key={step}>
+                <View style={[styles.stepItem, isActive && styles.stepItemActive]}>
+                  {isDone ? (
+                    <MaterialIcons name="check-circle" size={14} color={theme.colors.martPrimary} />
+                  ) : (
+                    <View style={[styles.stepDot, isActive && styles.stepDotActive]} />
+                  )}
                   <Text
                     style={[
-                      styles.typeChipText,
-                      deliveryInfo.addressType === type && styles.typeChipTextSelected
+                      styles.stepText,
+                      isDone && styles.stepTextDone,
+                      isActive && styles.stepTextActive,
                     ]}
                   >
-                    {type}
+                    {step}
                   </Text>
-                </LinearGradient>
-              </TouchableOpacity>
-            ))}
-          </View>
-        </Animated.View>
-
-                         <Animated.View 
-          style={[
-            styles.section,
-            {
-              opacity: fadeAnim,
-              transform: [{ translateY: slideAnim }]
-            }
-          ]}
-        >
-          <View style={styles.sectionHeader}>
-            <MaterialIcons name="person" size={24} color="#2196F3" />
-            <Text style={styles.sectionTitle}>Basic Information</Text>
-          </View>
-           
-           <View style={styles.inputGroup}>
-             <View style={styles.labelContainer}>
-               <MaterialIcons name="person-outline" size={18} color="#2196F3" />
-               <Text style={styles.label}>Full Name *</Text>
-             </View>
-             <TextInput
-               style={styles.input}
-               placeholder="Enter your full name"
-               value={deliveryInfo.name}
-               onChangeText={(text) => updateDeliveryInfo('name', text)}
-             />
-           </View>
-
-           <View style={styles.inputGroup}>
-             <View style={styles.labelContainer}>
-               <MaterialIcons name="phone" size={18} color="#2196F3" />
-               <Text style={styles.label}>Phone Number *</Text>
-             </View>
-             <TextInput
-               style={styles.input}
-               placeholder="Enter your phone number"
-               value={deliveryInfo.phone}
-               onChangeText={(text) => updateDeliveryInfo('phone', text)}
-               keyboardType="phone-pad"
-             />
-           </View>
-         </Animated.View>
-
-        {/* Address Section - Simplified for Village Users */}
-        <Animated.View 
-          style={[
-            styles.section,
-            {
-              opacity: fadeAnim,
-              transform: [{ translateY: slideAnim }]
-            }
-          ]}
-        >
-          <View style={styles.sectionHeader}>
-            <MaterialIcons name="home" size={24} color="#2196F3" />
-            <Text style={styles.sectionTitle}>Delivery Address</Text>
-          </View>
-          
-          {/* House Number/Name */}
-          <View style={styles.inputGroup}>
-            <View style={styles.labelContainer}>
-              <MaterialIcons name="house" size={18} color="#2196F3" />
-              <Text style={styles.label}>House Number/Building Name *</Text>
-            </View>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g., House No. 45, Ram Niwas Bungalow"
-              value={deliveryInfo.houseNumber}
-              onChangeText={(text) => updateDeliveryInfo('houseNumber', text)}
-            />
-          </View>
-
-          {/* Area/Village */}
-          <View style={styles.inputGroup}>
-            <View style={styles.labelContainer}>
-              <MaterialIcons name="location-on" size={18} color="#2196F3" />
-              <Text style={styles.label}>Area/Village Name *</Text>
-            </View>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g., Goan Village, Main Road Area"
-              value={deliveryInfo.areaOrVillage}
-              onChangeText={(text) => updateDeliveryInfo('areaOrVillage', text)}
-            />
-          </View>
-
-          {/* Additional Instructions */}
-          <View style={styles.inputGroup}>
-            <View style={styles.labelContainer}>
-              <MaterialIcons name="note" size={18} color="#2196F3" />
-              <Text style={styles.label}>Directions/Landmarks (Optional)</Text>
-            </View>
-            <TextInput
-              style={[styles.input, styles.textArea]}
-              placeholder="e.g., Near temple, Behind school, Next to red gate"
-              value={deliveryInfo.additionalInstructions}
-              onChangeText={(text) => updateDeliveryInfo('additionalInstructions', text)}
-              multiline
-              numberOfLines={2}
-            />
-          </View>
-        </Animated.View>
-
-        {/* Quick Tips Card */}
-        <Animated.View 
-          style={[
-            styles.tipsCard,
-            {
-              opacity: fadeAnim,
-              transform: [{ translateY: slideAnim }]
-            }
-          ]}
-        >
-           <LinearGradient
-             colors={['#FFF3E0', '#FFE0B2']}
-             style={styles.tipsCardGradient}
-             start={{ x: 0, y: 0 }}
-             end={{ x: 1, y: 1 }}
-           >
-             <View style={styles.tipsHeader}>
-               <MaterialIcons name="lightbulb" size={20} color="#FF9800" />
-               <Text style={styles.tipsTitle}>Delivery Tips</Text>
-             </View>
-             <View style={styles.tipsList}>
-                <View style={styles.tipItem}>
-                  <MaterialIcons name="check-circle" size={14} color="#4CAF50" />
-                  <Text style={styles.tipText}>Mention nearby landmarks for easy location</Text>
                 </View>
-                <View style={styles.tipItem}>
-                  <MaterialIcons name="check-circle" size={14} color="#4CAF50" />
-                  <Text style={styles.tipText}>Keep your phone ready for delivery person to contact</Text>
+                {idx < STEPS.length - 1 && (
+                  <MaterialIcons name="chevron-right" size={14} color={theme.colors.textTertiary} />
+                )}
+              </React.Fragment>
+            );
+          })}
+        </View>
+      </View>
+
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView
+          style={styles.content}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          {/* Intro strip */}
+          <View style={styles.banner}>
+            <View style={styles.bannerIcon}>
+              <MaterialIcons name="my-location" size={20} color={theme.colors.primary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.bannerTitle}>Pinpoint your doorstep</Text>
+              <Text style={styles.bannerSubtitle}>
+                Clear details help your delivery partner reach you faster
+              </Text>
+            </View>
+          </View>
+
+          {/* Save address as pills */}
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Save address as</Text>
+            <View style={styles.typeRow}>
+              {ADDRESS_TYPES.map(({ key, icon }) => {
+                const active = deliveryInfo.addressType === key;
+                return (
+                  <TouchableOpacity
+                    key={key}
+                    style={[styles.typeChip, active && styles.typeChipActive]}
+                    onPress={() => updateDeliveryInfo('addressType', key)}
+                    activeOpacity={0.8}
+                  >
+                    <MaterialIcons
+                      name={icon}
+                      size={17}
+                      color={active ? theme.colors.primary : theme.colors.textSecondary}
+                    />
+                    <Text style={[styles.typeChipText, active && styles.typeChipTextActive]}>
+                      {key}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+
+          {/* Contact details */}
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Contact Details</Text>
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>Full Name *</Text>
+              <View
+                style={[
+                  styles.inputWrap,
+                  focusedField === 'name' && styles.inputWrapFocused,
+                ]}
+              >
+                <MaterialIcons name="person-outline" size={20} color={inputIconColor('name')} />
+                <TextInput
+                  style={styles.input}
+                  placeholder="Enter your full name"
+                  placeholderTextColor={theme.colors.textTertiary}
+                  value={deliveryInfo.name}
+                  onChangeText={(text) => updateDeliveryInfo('name', text)}
+                  onFocus={() => setFocusedField('name')}
+                  onBlur={() => setFocusedField(null)}
+                />
+              </View>
+            </View>
+
+            <View style={[styles.inputGroup, { marginBottom: 0 }]}>
+              <Text style={styles.label}>Phone Number *</Text>
+              <View
+                style={[
+                  styles.inputWrap,
+                  focusedField === 'phone' && styles.inputWrapFocused,
+                ]}
+              >
+                <MaterialIcons name="phone" size={20} color={inputIconColor('phone')} />
+                <TextInput
+                  style={styles.input}
+                  placeholder="10-digit mobile number"
+                  placeholderTextColor={theme.colors.textTertiary}
+                  value={deliveryInfo.phone}
+                  onChangeText={(text) => updateDeliveryInfo('phone', text)}
+                  keyboardType="phone-pad"
+                  onFocus={() => setFocusedField('phone')}
+                  onBlur={() => setFocusedField(null)}
+                />
+              </View>
+            </View>
+          </View>
+
+          {/* Address details */}
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Delivery Address</Text>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>House Number / Building *</Text>
+              <View
+                style={[
+                  styles.inputWrap,
+                  focusedField === 'houseNumber' && styles.inputWrapFocused,
+                ]}
+              >
+                <MaterialIcons name="house" size={20} color={inputIconColor('houseNumber')} />
+                <TextInput
+                  style={styles.input}
+                  placeholder="e.g., House No. 45, Ram Niwas"
+                  placeholderTextColor={theme.colors.textTertiary}
+                  value={deliveryInfo.houseNumber}
+                  onChangeText={(text) => updateDeliveryInfo('houseNumber', text)}
+                  onFocus={() => setFocusedField('houseNumber')}
+                  onBlur={() => setFocusedField(null)}
+                />
+              </View>
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.label}>Area / Village *</Text>
+              <View
+                style={[
+                  styles.inputWrap,
+                  focusedField === 'areaOrVillage' && styles.inputWrapFocused,
+                ]}
+              >
+                <MaterialIcons name="location-on" size={20} color={inputIconColor('areaOrVillage')} />
+                <TextInput
+                  style={styles.input}
+                  placeholder="e.g., Main Road Area"
+                  placeholderTextColor={theme.colors.textTertiary}
+                  value={deliveryInfo.areaOrVillage}
+                  onChangeText={(text) => updateDeliveryInfo('areaOrVillage', text)}
+                  onFocus={() => setFocusedField('areaOrVillage')}
+                  onBlur={() => setFocusedField(null)}
+                />
+              </View>
+            </View>
+
+            <View style={[styles.inputGroup, { marginBottom: 0 }]}>
+              <Text style={styles.label}>Directions / Landmarks (Optional)</Text>
+              <View
+                style={[
+                  styles.inputWrap,
+                  { alignItems: 'flex-start' },
+                  focusedField === 'instructions' && styles.inputWrapFocused,
+                ]}
+              >
+                <MaterialIcons
+                  name="edit-note"
+                  size={20}
+                  color={inputIconColor('instructions')}
+                  style={{ marginTop: 13 }}
+                />
+                <TextInput
+                  style={[styles.input, { minHeight: 68, textAlignVertical: 'top' }]}
+                  placeholder="e.g., Near temple, behind school"
+                  placeholderTextColor={theme.colors.textTertiary}
+                  value={deliveryInfo.additionalInstructions}
+                  onChangeText={(text) => updateDeliveryInfo('additionalInstructions', text)}
+                  multiline
+                  onFocus={() => setFocusedField('instructions')}
+                  onBlur={() => setFocusedField(null)}
+                />
+              </View>
+            </View>
+          </View>
+
+          {/* Payment Method selection card (preserves COD checkout flow) */}
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Payment Method</Text>
+
+            <View style={styles.paymentOptionActive}>
+              <View style={styles.paymentIconTile}>
+                <MaterialIcons name="payments" size={20} color={theme.colors.martPrimary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.paymentTitle}>Cash on Delivery</Text>
+                <Text style={styles.paymentSubtitle}>Pay cash when your order arrives</Text>
+              </View>
+              <View style={styles.selectedBadge}>
+                <MaterialIcons name="check-circle" size={20} color={theme.colors.martPrimary} />
+              </View>
+            </View>
+
+            <View style={styles.paymentOptionDisabled}>
+              <View style={[styles.paymentIconTile, { backgroundColor: theme.colors.canvas }]}>
+                <MaterialIcons name="account-balance-wallet" size={20} color={theme.colors.textTertiary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.paymentTitle, { color: theme.colors.textSecondary }]}>
+                  UPI / Online Payment
+                </Text>
+                <Text style={styles.paymentSubtitle}>GPay, PhonePe, Paytm</Text>
+              </View>
+              <View style={styles.soonChip}>
+                <Text style={styles.soonChipText}>Soon</Text>
+              </View>
+            </View>
+          </View>
+
+          {/* Transparent Mini Bill Card */}
+          {billSummary.count > 0 && (
+            <View style={styles.card}>
+              <View style={styles.billHeaderRow}>
+                <Text style={[styles.cardTitle, { marginBottom: 0 }]}>Quick Bill Preview</Text>
+                <View style={styles.itemCountPill}>
+                  <Text style={styles.itemCountPillText}>
+                    {billSummary.count} {billSummary.count === 1 ? 'item' : 'items'}
+                  </Text>
                 </View>
               </View>
-           </LinearGradient>
-         </Animated.View>
-      </ScrollView>
+              <View style={styles.billRow}>
+                <Text style={styles.billLabel}>Item Subtotal</Text>
+                <Text style={styles.billValue}>₹{billSummary.subtotal}</Text>
+              </View>
+              <View style={styles.billRow}>
+                <Text style={styles.billLabel}>Delivery Fee & Coupons</Text>
+                <Text style={styles.billHint}>Calculated in Cart</Text>
+              </View>
+            </View>
+          )}
 
-      <Animated.View
-        style={[
-          styles.bottomSection,
-          {
-            opacity: fadeAnim,
-            transform: [{ translateY: slideAnim }]
-          }
-        ]}
-      >
+          {/* Friendly tips card */}
+          <View style={styles.tipsCard}>
+            <View style={styles.tipsHeader}>
+              <MaterialIcons name="lightbulb-outline" size={18} color={theme.colors.gold} />
+              <Text style={styles.tipsTitle}>Quick Delivery Tips</Text>
+            </View>
+            <View style={styles.tipItem}>
+              <MaterialIcons name="check-circle" size={14} color={theme.colors.martPrimary} />
+              <Text style={styles.tipText}>Mention a nearby landmark for smooth drop-off</Text>
+            </View>
+            <View style={[styles.tipItem, { marginBottom: 0 }]}>
+              <MaterialIcons name="check-circle" size={14} color={theme.colors.martPrimary} />
+              <Text style={styles.tipText}>Keep your phone reachable for the delivery partner</Text>
+            </View>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+
+      {/* Sticky Bottom CTA Bar */}
+      <View style={styles.bottomBar}>
+        {billSummary.subtotal > 0 ? (
+          <View style={styles.bottomSummary}>
+            <Text style={styles.bottomSubtotalLabel}>Item Total</Text>
+            <Text style={styles.bottomSubtotalValue}>₹{billSummary.subtotal}</Text>
+          </View>
+        ) : null}
         <TouchableOpacity
-          style={[styles.continueButton, loading && styles.disabledButton]}
+          style={[
+            styles.continueBtn,
+            billSummary.subtotal > 0 && { flex: 1 },
+            loading && styles.disabledBtn,
+          ]}
           onPress={handleContinue}
           disabled={loading}
           activeOpacity={0.9}
         >
-          <LinearGradient
-            colors={['#2196F3', '#1976D2']}
-            style={styles.continueGradient}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 0 }}
-          >
-            {loading ? (
-              <ActivityIndicator size="small" color="white" />
-            ) : (
-              <>
-                <Text style={styles.continueButtonText}>Continue to Cart</Text>
-                <MaterialIcons name="arrow-forward" size={20} color="white" />
-              </>
-            )}
-          </LinearGradient>
+          {loading ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <>
+              <Text style={styles.continueText}>Continue to Cart</Text>
+              <MaterialIcons name="arrow-forward" size={19} color="#FFFFFF" />
+            </>
+          )}
         </TouchableOpacity>
-      </Animated.View>
+      </View>
     </SafeAreaView>
   );
 };
@@ -435,342 +468,384 @@ const DeliveryInfoScreen = ({ route, navigation }) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#f8fafc'
+    backgroundColor: theme.colors.canvas,
   },
   header: {
-    elevation: 16,
-    shadowColor: '#1565C0',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.35,
-    shadowRadius: 12,
-  },
-  headerGradient: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 16,
-    borderBottomLeftRadius: 20,
-    borderBottomRightRadius: 20,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EEF0F4',
   },
-  backButton: {
-    padding: 8,
-    borderRadius: 8
+  backBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: theme.colors.canvas,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  headerCenter: {
+    flex: 1,
+    alignItems: 'center',
+    paddingHorizontal: 8,
   },
   headerTitle: {
-    fontSize: 24,
-    fontWeight: '900',
-    color: 'white',
-    textAlign: 'center',
-    flex: 1,
-    letterSpacing: 0.5,
+    fontSize: 17,
+    fontWeight: '800',
+    color: theme.colors.text,
+    letterSpacing: -0.2,
   },
-  placeholder: {
-    width: 40
+  headerSubtitle: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: theme.colors.textSecondary,
+    marginTop: 1,
   },
-     typeContainer: {
-     backgroundColor: 'white',
-     borderRadius: 18,
-     padding: 20,
-     marginBottom: 20,
-     elevation: 4,
-     shadowColor: '#000',
-     shadowOffset: { width: 0, height: 2 },
-     shadowOpacity: 0.1,
-     shadowRadius: 4,
-   },
-   typeLabel: {
-     fontSize: 18,
-     fontWeight: '800',
-     color: '#1565C0',
-     marginBottom: 14,
-     letterSpacing: 0.3,
-   },
-   typeRow: {
-     flexDirection: 'row',
-     justifyContent: 'space-between',
-     gap: 8
-   },
-     typeChip: {
-     flex: 1,
-     borderRadius: 16,
-     overflow: 'hidden',
-     elevation: 3,
-     shadowColor: '#000',
-     shadowOffset: { width: 0, height: 2 },
-     shadowOpacity: 0.12,
-     shadowRadius: 3,
-   },
-   typeChipGradient: {
-     flexDirection: 'row',
-     alignItems: 'center',
-     justifyContent: 'center',
-     paddingHorizontal: 16,
-     paddingVertical: 14,
-     borderRadius: 16,
-   },
-     typeChipSelected: {
-     elevation: 4,
-     shadowOpacity: 0.2,
-     shadowRadius: 4
-   },
-     typeChipText: {
-     marginLeft: 10,
-     color: '#2196F3',
-     fontWeight: '700',
-     fontSize: 15,
-   },
-  typeChipTextSelected: {
-    color: 'white'
+
+  progressBarWrap: {
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    paddingTop: 4,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EEF0F4',
+    alignItems: 'center',
   },
+  progressPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: theme.colors.canvas,
+    borderRadius: theme.borderRadius.round,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: theme.colors.cardBorder,
+  },
+  stepItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: theme.borderRadius.round,
+  },
+  stepItemActive: {
+    backgroundColor: theme.colors.primaryLight,
+  },
+  stepDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: theme.colors.textTertiary,
+  },
+  stepDotActive: {
+    backgroundColor: theme.colors.primary,
+  },
+  stepText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: theme.colors.textTertiary,
+  },
+  stepTextDone: {
+    color: theme.colors.martPrimary,
+  },
+  stepTextActive: {
+    color: theme.colors.primaryDark,
+    fontWeight: '800',
+  },
+
   content: {
     flex: 1,
-    padding: 20
   },
-       infoCard: {
-    borderRadius: 24,
-    marginBottom: 24,
-    elevation: 8,
-    shadowColor: '#1565C0',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.2,
-    shadowRadius: 10,
-    overflow: 'hidden'
-  },
-     infoCardGradient: {
-    padding: 28,
-    borderRadius: 24,
-  },
-     cardIconContainer: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: 'rgba(21, 101, 192, 0.2)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 18,
-    borderWidth: 2,
-    borderColor: 'rgba(21, 101, 192, 0.3)',
-  },
-     cardTitle: {
-     fontSize: 20,
-     fontWeight: '800',
-     color: '#1565C0',
-     marginBottom: 10,
-     letterSpacing: 0.3,
-   },
-  cardSubtitle: {
-    fontSize: 14,
-    color: '#424242'
-  },
-  section: {
-    backgroundColor: 'white',
-    borderRadius: 18,
-    padding: 20,
-    marginBottom: 20,
-    elevation: 4,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.12,
-    shadowRadius: 6,
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 22,
-    paddingBottom: 14,
-    borderBottomWidth: 2,
-    borderBottomColor: '#E3F2FD',
-  },
-  sectionTitle: {
-    fontSize: 20,
-    fontWeight: '800',
-    color: '#1565C0',
-    marginLeft: 10,
-  },
-  locationCard: {
-    backgroundColor: '#F8FBFF',
-    borderRadius: 12,
+  scrollContent: {
     padding: 16,
-    marginBottom: 20,
+    paddingBottom: 28,
+    gap: 14,
+  },
+
+  banner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: theme.colors.primaryLight,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#E3F2FD'
+    borderColor: '#FFE0C7',
+    padding: 14,
   },
-  locationButton: {
-    borderRadius: 10,
-    overflow: 'hidden',
+  bannerIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  locationButtonGradient: {
+  bannerTitle: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: theme.colors.text,
+  },
+  bannerSubtitle: {
+    fontSize: 12,
+    color: theme.colors.textSecondary,
+    marginTop: 2,
+    lineHeight: 16,
+  },
+
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: theme.colors.cardBorder,
+    padding: 16,
+    ...theme.shadow.sm,
+  },
+  cardTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: theme.colors.text,
+    marginBottom: 14,
+  },
+
+  typeRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  typeChip: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 12,
-    borderRadius: 10,
+    gap: 6,
+    paddingVertical: 11,
+    borderRadius: 12,
+    backgroundColor: '#F8F9FA',
+    borderWidth: 1.5,
+    borderColor: '#ECEEF2',
   },
-  locationButtonText: {
-    color: '#2196F3',
-    fontWeight: 'bold',
-    marginLeft: 8
+  typeChipActive: {
+    backgroundColor: theme.colors.primaryLight,
+    borderColor: theme.colors.primary,
   },
-  inputGroup: {
-    marginBottom: 16
-  },
-  addressSection: {
-    marginBottom: 24,
-    paddingTop: 16,
-    borderTopWidth: 1,
-    borderTopColor: '#F0F0F0'
-  },
-  sectionSubtitle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 16,
-    paddingHorizontal: 4
-  },
-  subtitleText: {
-    fontSize: 17,
+  typeChipText: {
+    color: theme.colors.textSecondary,
     fontWeight: '700',
-    color: '#555',
-    marginLeft: 10,
+    fontSize: 13.5,
   },
-  labelContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 8
+  typeChipTextActive: {
+    color: theme.colors.primaryDark,
+    fontWeight: '800',
+  },
+
+  inputGroup: {
+    marginBottom: 14,
   },
   label: {
-    fontSize: 15,
+    fontSize: 12.5,
     fontWeight: '700',
-    color: '#333',
-    marginLeft: 8,
+    color: theme.colors.textSecondary,
+    marginBottom: 7,
+  },
+  inputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#F8F9FA',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    borderWidth: 1.5,
+    borderColor: '#E8EBEF',
+  },
+  inputWrapFocused: {
+    borderColor: theme.colors.primary,
+    backgroundColor: '#FFFFFF',
   },
   input: {
-    borderWidth: 1.5,
-    borderColor: '#e0e0e0',
+    flex: 1,
+    fontSize: 14.5,
+    color: theme.colors.text,
+    paddingVertical: 12,
+    fontWeight: '600',
+  },
+
+  paymentOptionActive: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 12,
     borderRadius: 14,
-    padding: 16,
-    fontSize: 16,
-    backgroundColor: '#F8FAFC',
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.08,
-    shadowRadius: 2,
+    borderWidth: 1.5,
+    borderColor: '#BBE8CA',
+    backgroundColor: theme.colors.martPrimaryLight,
+    marginBottom: 10,
+  },
+  paymentOptionDisabled: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#ECEEF2',
+    backgroundColor: '#FAFAFB',
+  },
+  paymentIconTile: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  paymentTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: theme.colors.text,
+  },
+  paymentSubtitle: {
+    fontSize: 12,
+    color: theme.colors.textSecondary,
+    marginTop: 1,
+  },
+  selectedBadge: {
+    padding: 2,
+  },
+  soonChip: {
+    backgroundColor: '#F1F3F6',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: theme.borderRadius.round,
+  },
+  soonChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: theme.colors.textTertiary,
+  },
+
+  billHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  itemCountPill: {
+    backgroundColor: theme.colors.primaryLight,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: theme.borderRadius.round,
+  },
+  itemCountPillText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: theme.colors.primaryDark,
+  },
+  billRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  billLabel: {
+    fontSize: 13.5,
+    color: theme.colors.textSecondary,
     fontWeight: '500',
   },
-  textArea: {
-    height: 80,
-    textAlignVertical: 'top'
+  billValue: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: theme.colors.text,
   },
-     buildingCard: {
-     backgroundColor: '#F8FBFF',
-     borderRadius: 16,
-     padding: 18,
-     borderWidth: 1.5,
-     borderColor: '#E3F2FD',
-     elevation: 3,
-     shadowColor: '#000',
-     shadowOffset: { width: 0, height: 2 },
-     shadowOpacity: 0.1,
-     shadowRadius: 4,
-   },
-   buildingRow: {
-     flexDirection: 'row',
-     justifyContent: 'space-between',
-     marginBottom: 16
-   },
-   locationDetailsCard: {
-     backgroundColor: '#F8FBFF',
-     borderRadius: 16,
-     padding: 18,
-     borderWidth: 1.5,
-     borderColor: '#E3F2FD',
-     elevation: 3,
-     shadowColor: '#000',
-     shadowOffset: { width: 0, height: 2 },
-     shadowOpacity: 0.1,
-     shadowRadius: 4,
-   },
-   locationRow: {
-     flexDirection: 'row',
-     justifyContent: 'space-between',
-     marginBottom: 16
-   },
-   row: {
-     flexDirection: 'row',
-     justifyContent: 'space-between'
-   },
-  halfWidth: {
-    width: '48%'
+  billHint: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: theme.colors.martPrimary,
   },
-     tipsCard: {
-     borderRadius: 20,
-     marginBottom: 24,
-     elevation: 6,
-     shadowColor: '#FF9800',
-     shadowOffset: { width: 0, height: 4 },
-     shadowOpacity: 0.15,
-     shadowRadius: 8,
-     overflow: 'hidden',
-   },
-   tipsCardGradient: {
-     padding: 24,
-     borderRadius: 20,
-   },
-   tipsHeader: {
-     flexDirection: 'row',
-     alignItems: 'center',
-     marginBottom: 16
-   },
-   tipsList: {
-     gap: 12
-   },
-   tipItem: {
-     flexDirection: 'row',
-     alignItems: 'center',
-     gap: 12
-   },
-     tipsTitle: {
-     fontSize: 20,
-     fontWeight: '800',
-     color: '#E65100',
-     marginLeft: 10,
-   },
-     tipText: {
-     fontSize: 14,
-     color: '#424242',
-     flex: 1
-   },
-  bottomSection: {
-    backgroundColor: 'white',
-    padding: 16,
-    borderTopWidth: 1,
-    borderTopColor: '#e0e0e0'
-  },
-  continueButton: {
+
+  tipsCard: {
+    backgroundColor: theme.colors.warningLight,
     borderRadius: 16,
-    overflow: 'hidden',
-    elevation: 6,
-    shadowColor: '#1565C0',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    padding: 14,
+  },
+  tipsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    marginBottom: 10,
+  },
+  tipsTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: theme.colors.text,
+  },
+  tipItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 7,
+  },
+  tipText: {
+    fontSize: 12.5,
+    color: theme.colors.textSecondary,
+    flex: 1,
+    fontWeight: '500',
+  },
+
+  bottomBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#EEF0F4',
+  },
+  bottomSummary: {
+    paddingRight: 4,
+  },
+  bottomSubtotalLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: theme.colors.textTertiary,
+  },
+  bottomSubtotalValue: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: theme.colors.text,
+    letterSpacing: -0.3,
+  },
+  continueBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: theme.colors.primary,
+    paddingVertical: 15,
+    paddingHorizontal: 22,
+    borderRadius: 14,
+    width: '100%',
+    shadowColor: '#FC8019',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.25,
     shadowRadius: 8,
+    elevation: 3,
   },
-  continueGradient: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 18,
+  disabledBtn: {
+    backgroundColor: theme.colors.textTertiary,
   },
-  disabledButton: {
-    backgroundColor: '#ccc'
+  continueText: {
+    color: '#FFFFFF',
+    fontSize: 15.5,
+    fontWeight: '800',
   },
-  continueButtonText: {
-    color: 'white',
-    fontSize: 16,
-    fontWeight: 'bold',
-    marginRight: 8
-  }
 });
 
-export default DeliveryInfoScreen; 
+export default DeliveryInfoScreen;

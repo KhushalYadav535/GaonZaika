@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { createStackNavigator } from '@react-navigation/stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { View, StyleSheet, Platform } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getSecureToken } from '../services/secureStorage';
+import { theme } from '../utils/theme';
 
 // Import screens
 import DeliveryAuthScreen from '../screens/Delivery/DeliveryAuthScreen';
@@ -23,11 +25,24 @@ import RegistrationOTPScreen from '../screens/RegistrationOTPScreen';
 const Stack = createStackNavigator();
 const Tab = createBottomTabNavigator();
 
+const tabStyles = StyleSheet.create({
+  iconPill: {
+    width: 48,
+    height: 30,
+    borderRadius: 15,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  iconPillActive: {
+    backgroundColor: theme.colors.riderPrimaryLight,
+  },
+});
+
 const DeliveryTabs = () => {
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
-        tabBarIcon: ({ focused, color, size }) => {
+        tabBarIcon: ({ focused, color }) => {
           let iconName;
 
           if (route.name === 'Home') {
@@ -35,19 +50,43 @@ const DeliveryTabs = () => {
           } else if (route.name === 'Orders') {
             iconName = 'local-shipping';
           } else if (route.name === 'Profile') {
-            iconName = 'person';
+            iconName = focused ? 'person' : 'person-outline';
           }
 
-          return <MaterialIcons name={iconName} size={size} color={color} />;
+          return (
+            <View style={[tabStyles.iconPill, focused && tabStyles.iconPillActive]}>
+              <MaterialIcons name={iconName} size={focused ? 23 : 22} color={color} />
+            </View>
+          );
         },
-        tabBarActiveTintColor: '#2196F3',
-        tabBarInactiveTintColor: 'gray',
+        tabBarActiveTintColor: theme.colors.riderPrimary,
+        tabBarInactiveTintColor: theme.colors.textSecondary,
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: '800',
+          letterSpacing: 0.2,
+          marginBottom: Platform.OS === 'ios' ? 0 : 6,
+          marginTop: 2,
+        },
+        tabBarStyle: {
+          height: Platform.OS === 'ios' ? 84 : 68,
+          paddingTop: 6,
+          paddingBottom: Platform.OS === 'ios' ? 24 : 6,
+          backgroundColor: '#FFFFFF',
+          borderTopWidth: 1,
+          borderTopColor: '#EEF0F4',
+          elevation: 14,
+          shadowColor: '#0F172A',
+          shadowOffset: { width: 0, height: -4 },
+          shadowOpacity: 0.07,
+          shadowRadius: 14,
+        },
         headerShown: false,
       })}
     >
-      <Tab.Screen name="Home" component={DeliveryHomeScreen} />
-      <Tab.Screen name="Orders" component={DeliveryOrdersScreen} />
-      <Tab.Screen name="Profile" component={DeliveryProfileScreen} />
+      <Tab.Screen name="Home" component={DeliveryHomeScreen} options={{ tabBarLabel: 'Home' }} />
+      <Tab.Screen name="Orders" component={DeliveryOrdersScreen} options={{ tabBarLabel: 'Orders' }} />
+      <Tab.Screen name="Profile" component={DeliveryProfileScreen} options={{ tabBarLabel: 'Profile' }} />
     </Tab.Navigator>
   );
 };
@@ -62,7 +101,7 @@ const DeliveryNavigator = ({ route }) => {
 
   const checkAuthentication = async () => {
     try {
-      const deliveryToken = await AsyncStorage.getItem('deliveryToken');
+      const deliveryToken = await getSecureToken('deliveryToken');
       if (deliveryToken && deliveryToken.trim()) {
         setIsAuthenticated(true);
       } else {
@@ -104,4 +143,4 @@ const DeliveryNavigator = ({ route }) => {
   );
 };
 
-export default DeliveryNavigator; 
+export default DeliveryNavigator;

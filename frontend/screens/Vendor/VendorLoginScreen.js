@@ -1,16 +1,33 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TextInput, TouchableOpacity, SafeAreaView, Alert } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TextInput,
+  TouchableOpacity,
+  ScrollView,
+  KeyboardAvoidingView,
+  Platform,
+  StatusBar,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
 import { MaterialIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { setSecureToken } from '../../services/secureStorage';
 import apiService from '../../services/apiService';
 import LoadingSpinner from '../../components/LoadingSpinner';
 import { navigateAfterLogin } from '../../utils/navigationUtils';
+import { initializeNotificationsAfterLogin } from '../../utils/notificationUtils';
+import { theme } from '../../utils/theme';
 
 const VendorLoginScreen = ({ navigation }) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [focusedField, setFocusedField] = useState(null);
 
   const handleLogin = async () => {
     if (!email || !password) {
@@ -21,17 +38,17 @@ const VendorLoginScreen = ({ navigation }) => {
     try {
       setLoading(true);
       setError('');
-      
+
       const response = await apiService.vendorLogin({ email, password });
-      
+
       if (response.data.success) {
-        // Store vendor data and token
         const { token, vendor } = response.data.data;
-        
-        await AsyncStorage.setItem('vendorToken', token);
+
+        await setSecureToken('vendorToken', token);
         await AsyncStorage.setItem('vendorData', JSON.stringify(vendor));
-        
-        console.log('Vendor login successful:', vendor);
+
+        await initializeNotificationsAfterLogin();
+
         const success = navigateAfterLogin(navigation, 'VendorTabs');
         if (!success) {
           console.error('Failed to navigate to VendorTabs');
@@ -47,97 +64,148 @@ const VendorLoginScreen = ({ navigation }) => {
     }
   };
 
-  const handleRetry = () => {
-    setError('');
-    handleLogin();
-  };
-
   if (loading) {
-    return <LoadingSpinner size={60} color="#FF6B35" />;
+    return <LoadingSpinner size={60} color={theme.colors.partnerPrimary} />;
   }
 
   return (
     <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        <View style={styles.logoContainer}>
-          <MaterialIcons name="restaurant" size={80} color="white" />
-        </View>
-        <Text style={styles.title}>Gaon Zaika</Text>
-        <Text style={styles.subtitle}>Vendor Portal</Text>
-        <Text style={styles.description}>Manage your restaurant with ease</Text>
-      </View>
-
-      <View style={styles.form}>
-        {error ? (
-          <ErrorMessage
-            message={error}
-            onRetry={handleRetry}
-            onDismiss={() => setError('')}
-            type="error"
-          />
-        ) : null}
-
-        <View style={styles.inputContainer}>
-          <MaterialIcons name="email" size={24} color="#FF6B35" style={styles.inputIcon} />
-          <TextInput
-            style={styles.input}
-            placeholder="Email Address"
-            placeholderTextColor="#999"
-            value={email}
-            onChangeText={(text) => {
-              setEmail(text);
-              if (error) setError('');
-            }}
-            keyboardType="email-address"
-            autoCapitalize="none"
-            autoCorrect={false}
-            editable={!loading}
-          />
-        </View>
-
-        <View style={styles.inputContainer}>
-          <MaterialIcons name="lock" size={24} color="#FF6B35" style={styles.inputIcon} />
-          <TextInput
-            style={styles.input}
-            placeholder="Password"
-            placeholderTextColor="#999"
-            value={password}
-            onChangeText={(text) => {
-              setPassword(text);
-              if (error) setError('');
-            }}
-            secureTextEntry
-            autoCorrect={false}
-            editable={!loading}
-          />
-        </View>
-
-        <TouchableOpacity
-          style={[styles.loginButton, loading && styles.disabledButton]}
-          onPress={handleLogin}
-          disabled={loading}
-          activeOpacity={0.8}
+      <StatusBar barStyle="dark-content" backgroundColor="#FFF2E5" />
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          bounces={false}
         >
-          <LinearGradient
-            colors={loading ? ['#ccc', '#ccc'] : ['#FF6B35', '#F7931E']}
-            style={styles.buttonGradient}
-          >
-            <Text style={styles.loginText}>
-              {loading ? 'Signing In...' : 'Sign In'}
+          <LinearGradient colors={['#FFF2E5', '#FFF9F4', '#F6F7F9']} style={styles.header}>
+            <View style={styles.logoContainer}>
+              <MaterialIcons name="storefront" size={40} color={theme.colors.partnerPrimaryDark} />
+            </View>
+            <Text style={styles.title}>Gaon Zaika</Text>
+            <View style={styles.badge}>
+              <Text style={styles.badgeText}>PARTNER PORTAL</Text>
+            </View>
+            <Text style={styles.description}>
+              Manage your kitchen, live orders, and menu effortlessly.
             </Text>
           </LinearGradient>
-        </TouchableOpacity>
 
-        <TouchableOpacity style={styles.forgotPassword} onPress={() => navigation.navigate('ForgotPassword')}>
-          <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
-        </TouchableOpacity>
-      </View>
+          <View style={styles.formCard}>
+            <Text style={styles.formHeading}>Sign In</Text>
 
-      <View style={styles.footer}>
-        <Text style={styles.footerText}>
-          Demo: vendor1@test.com / test123
-        </Text>
-      </View>
+            {error ? (
+              <View style={styles.errorBanner}>
+                <MaterialIcons name="error-outline" size={18} color={theme.colors.partnerDanger} />
+                <Text style={styles.errorText}>{error}</Text>
+                <TouchableOpacity onPress={() => setError('')}>
+                  <MaterialIcons name="close" size={18} color={theme.colors.partnerDanger} />
+                </TouchableOpacity>
+              </View>
+            ) : null}
+
+            <Text style={styles.label}>Email Address</Text>
+            <View
+              style={[
+                styles.inputContainer,
+                focusedField === 'email' && styles.inputContainerFocused,
+              ]}
+            >
+              <MaterialIcons
+                name="mail-outline"
+                size={20}
+                color={
+                  focusedField === 'email'
+                    ? theme.colors.partnerPrimaryDark
+                    : theme.colors.textTertiary
+                }
+              />
+              <TextInput
+                style={styles.input}
+                placeholder="partner@gaonzaika.com"
+                placeholderTextColor={theme.colors.textTertiary}
+                value={email}
+                onChangeText={(text) => {
+                  setEmail(text);
+                  if (error) setError('');
+                }}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={!loading}
+                onFocus={() => setFocusedField('email')}
+                onBlur={() => setFocusedField(null)}
+              />
+            </View>
+
+            <Text style={styles.label}>Password</Text>
+            <View
+              style={[
+                styles.inputContainer,
+                focusedField === 'password' && styles.inputContainerFocused,
+              ]}
+            >
+              <MaterialIcons
+                name="lock-outline"
+                size={20}
+                color={
+                  focusedField === 'password'
+                    ? theme.colors.partnerPrimaryDark
+                    : theme.colors.textTertiary
+                }
+              />
+              <TextInput
+                style={styles.input}
+                placeholder="Enter your password"
+                placeholderTextColor={theme.colors.textTertiary}
+                value={password}
+                onChangeText={(text) => {
+                  setPassword(text);
+                  if (error) setError('');
+                }}
+                secureTextEntry={!showPassword}
+                autoCorrect={false}
+                editable={!loading}
+                onFocus={() => setFocusedField('password')}
+                onBlur={() => setFocusedField(null)}
+              />
+              <TouchableOpacity onPress={() => setShowPassword(!showPassword)}>
+                <MaterialIcons
+                  name={showPassword ? 'visibility' : 'visibility-off'}
+                  size={20}
+                  color={theme.colors.textSecondary}
+                />
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+              style={styles.forgotPassword}
+              onPress={() => navigation.navigate('ForgotPassword')}
+            >
+              <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.loginButton, loading && styles.disabledButton]}
+              onPress={handleLogin}
+              disabled={loading}
+              activeOpacity={0.85}
+            >
+              <LinearGradient
+                colors={loading ? ['#FDBA8C', '#FDBA8C'] : ['#FC8019', '#E26D07']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.buttonGradient}
+              >
+                <Text style={styles.loginText}>{loading ? 'Signing In...' : 'Sign In'}</Text>
+              </LinearGradient>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 };
@@ -145,125 +213,150 @@ const VendorLoginScreen = ({ navigation }) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    backgroundColor: theme.colors.partnerCanvas,
   },
-  gradient: {
-    flex: 1,
-  },
-  keyboardView: {
-    flex: 1,
-    justifyContent: 'center',
+  scrollContent: {
+    flexGrow: 1,
+    paddingBottom: 32,
   },
   header: {
     alignItems: 'center',
     paddingTop: 40,
-    paddingBottom: 40,
+    paddingBottom: 28,
+    paddingHorizontal: 24,
   },
   logoContainer: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    width: 80,
+    height: 80,
+    borderRadius: 24,
+    backgroundColor: theme.colors.partnerPrimaryLight,
+    borderWidth: 1,
+    borderColor: '#FFD9B8',
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 20,
+    marginBottom: 16,
   },
   title: {
-    fontSize: 32,
-    fontWeight: 'bold',
-    color: 'white',
+    fontSize: 28,
+    fontWeight: '900',
+    color: theme.colors.text,
+    letterSpacing: -0.5,
     marginBottom: 8,
-    textShadowColor: 'rgba(0, 0, 0, 0.3)',
-    textShadowOffset: { width: 0, height: 2 },
-    textShadowRadius: 4,
   },
-  subtitle: {
-    fontSize: 20,
-    fontWeight: '600',
-    color: 'rgba(255, 255, 255, 0.9)',
-    marginBottom: 8,
+  badge: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#FFD9B8',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 20,
+    marginBottom: 10,
+  },
+  badgeText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: theme.colors.partnerPrimaryDark,
+    letterSpacing: 0.6,
   },
   description: {
-    fontSize: 16,
-    color: 'rgba(255, 255, 255, 0.8)',
+    fontSize: 14,
+    color: theme.colors.textSecondary,
     textAlign: 'center',
-    paddingHorizontal: 40,
+    lineHeight: 20,
   },
-  form: {
-    paddingHorizontal: 30,
-    marginTop: 20,
+  formCard: {
+    marginHorizontal: 16,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: theme.colors.partnerBorder,
+    padding: 20,
+    ...theme.shadow.sm,
+  },
+  formHeading: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: theme.colors.text,
+    marginBottom: 16,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: theme.colors.partnerDangerLight,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 16,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    color: theme.colors.partnerDanger,
+  },
+  label: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: theme.colors.text,
+    marginBottom: 6,
   },
   inputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.95)',
-    borderRadius: 16,
-    paddingHorizontal: 20,
-    marginBottom: 20,
-    elevation: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.15,
-    shadowRadius: 8,
+    gap: 10,
+    backgroundColor: theme.colors.partnerCanvas,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    height: 52,
+    marginBottom: 16,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.3)',
+    borderColor: theme.colors.partnerBorder,
   },
-  inputIcon: {
-    marginRight: 15,
+  inputContainerFocused: {
+    backgroundColor: '#FFFFFF',
+    borderColor: theme.colors.partnerPrimary,
   },
   input: {
     flex: 1,
-    fontSize: 18,
-    paddingVertical: 18,
-    color: '#333',
-    fontWeight: '500',
-  },
-  loginButton: {
-    borderRadius: 16,
-    marginTop: 10,
-    elevation: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-  },
-  buttonGradient: {
-    borderRadius: 16,
-    paddingVertical: 18,
-    alignItems: 'center',
-  },
-  disabledButton: {
-    elevation: 2,
-  },
-  loginText: {
-    color: 'white',
-    fontSize: 18,
-    fontWeight: 'bold',
-    letterSpacing: 0.5,
+    fontSize: 15,
+    color: theme.colors.text,
+    fontWeight: '600',
+    padding: 0,
   },
   forgotPassword: {
-    alignItems: 'center',
-    marginTop: 20,
+    alignSelf: 'flex-end',
+    marginBottom: 20,
   },
   forgotPasswordText: {
-    color: 'rgba(255, 255, 255, 0.9)',
-    fontSize: 16,
-    fontWeight: '500',
+    color: theme.colors.partnerPrimaryDark,
+    fontSize: 13,
+    fontWeight: '700',
   },
-  footer: {
-    position: 'absolute',
-    bottom: 40,
-    left: 0,
-    right: 0,
+  loginButton: {
+    borderRadius: 14,
+    overflow: 'hidden',
+    shadowColor: theme.colors.partnerPrimary,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  buttonGradient: {
+    height: 52,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  footerText: {
-    fontSize: 14,
-    color: 'rgba(255, 255, 255, 0.7)',
-    backgroundColor: 'rgba(0, 0, 0, 0.2)',
-    paddingHorizontal: 20,
-    paddingVertical: 8,
-    borderRadius: 20,
+  disabledButton: {
+    elevation: 0,
+  },
+  loginText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '800',
+    letterSpacing: 0.3,
   },
 });
 
-export default VendorLoginScreen; 
+export default VendorLoginScreen;

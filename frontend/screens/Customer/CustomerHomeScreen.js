@@ -1,936 +1,1182 @@
-import React, { useState, useEffect } from 'react';
+/**
+ * CustomerHomeScreen — Flagship Swiggy / Zomato / Instamart Inspired UI
+ *
+ * Features:
+ *  • Dynamic dual-mode gradient header (Warm Saffron for Food ↔ Fresh Emerald for Gaon Mart)
+ *  • Reverse-geocoded location header with live status indicator, notifications & profile avatar
+ *  • Tactile segmented mode switcher (Food Delivery vs Gaon Mart Instant)
+ *  • Auto-scrolling Hero Carousel combining admin banners & dynamic MongoDB offers/coupons
+ *  • Circular "What's on your mind?" category strip with active states
+ *  • Quick filter pills (Fast Delivery, Rating 4.0+, Offers, Under ₹100, Pure Veg)
+ *  • Editorial swipeable dish-carousel Restaurant Cards with gradient scrims,
+ *    genuine dynamic offers, floating ETA pill, rating count, & inline Quick-Add dish bar
+ *  • Single unified search bar per mode (no duplicate search bars in Mart)
+ *  • Floating obsidian global cart pill & shimmer skeleton loading state
+ */
+
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   FlatList,
   TouchableOpacity,
-  Image,
   TextInput,
-  SafeAreaView,
   RefreshControl,
   Alert,
-  ActivityIndicator,
-  Dimensions,
   StatusBar,
-  Animated,
-  Easing,
+  DeviceEventEmitter,
+  Platform,
+  Switch,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { BlurView } from 'expo-blur';
-import { MotiView, MotiText, ScrollView } from 'moti';
+import { MotiView } from 'moti';
 import { Skeleton } from 'moti/skeleton';
 import { apiService } from '../../services/apiService';
 import locationService from '../../services/locationService';
 import LocationSettingsModal from '../../components/LocationSettingsModal';
-import { getRestaurantImageUrl } from '../../utils/imageUtils';
+import GaonMartComponent from './GaonMartComponent';
+import RestaurantFoodCard from '../../components/home/RestaurantFoodCard';
+import HomeHeroCarousel from '../../components/home/HomeHeroCarousel';
+import HomeCategoryStrip from '../../components/home/HomeCategoryStrip';
+import ZoneServiceBanner from '../../components/home/ZoneServiceBanner';
+import { getRestaurantImageUrl, getMenuItemImageUrl } from '../../utils/imageUtils';
+import { showToast } from '../../components/ToastProvider';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { theme } from '../../utils/theme';
 
-const { width } = Dimensions.get('window');
+const STATUS_BAR_HEIGHT = Platform.OS === 'android' ? StatusBar.currentHeight || 24 : 0;
+const BRAND = theme.colors.primary || '#FC8019';
+const MART_PRIMARY = theme.colors.martPrimary || '#0C831F';
+const VEG_GREEN = '#0F8A3C';
+
+const FOOD_CATEGORIES = [
+  { id: 'all', name: 'All', filter: null, image: 'https://images.unsplash.com/photo-1546833998-877b37c2e5c6?w=200&q=80' },
+  { id: 1, name: 'North Indian', filter: 'North Indian', image: 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=200&q=80' },
+  { id: 2, name: 'Biryani', filter: 'Biryani', image: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=200&q=80' },
+  { id: 3, name: 'Thali', filter: 'Thali', image: 'https://images.unsplash.com/photo-1626777552726-4a6b54c97e46?w=200&q=80' },
+  { id: 4, name: 'Pizza & Burger', filter: 'Fast Food', image: 'https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?w=200&q=80' },
+  { id: 5, name: 'Chinese', filter: 'Chinese', image: 'https://images.unsplash.com/photo-1585032226651-759b368d7246?w=200&q=80' },
+  { id: 6, name: 'Tea & Snacks', filter: 'Snacks', image: 'https://images.unsplash.com/photo-1576092768241-dec231879fc3?w=200&q=80' },
+  { id: 7, name: 'Sweets', filter: 'Desserts', image: 'https://images.unsplash.com/photo-1551024506-0bccd828d307?w=200&q=80' },
+];
 
 const CustomerHomeScreen = ({ navigation }) => {
-  const [restaurants, setRestaurants] = useState([]);
+  const [activeTab, setActiveTab] = useState('food');
+  const [customerName, setCustomerName] = useState('');
   const [filteredRestaurants, setFilteredRestaurants] = useState([]);
+  const [restaurants, setRestaurants] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [locationLoading, setLocationLoading] = useState(false);
+
+  // Dynamic Location state
   const [userLocation, setUserLocation] = useState(null);
+  const [userAddress, setUserAddress] = useState({ locality: '', fullAddress: '', city: '' });
   const [searchRadius, setSearchRadius] = useState(10);
   const [showLocationModal, setShowLocationModal] = useState(false);
-  const [customerName, setCustomerName] = useState('');
+
+  // Categories & filters
   const [categories, setCategories] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [selectedStory, setSelectedStory] = useState(null);
-  const [searchFocused, setSearchFocused] = useState(false);
-  
-  // Animation values
-  const [fadeAnim] = useState(new Animated.Value(0));
-  const [slideAnim] = useState(new Animated.Value(30));
-  const [scaleAnim] = useState(new Animated.Value(0.9));
-  const [pulseAnim] = useState(new Animated.Value(1));
+  const [vegOnly, setVegOnly] = useState(false);
+  const [activeFilter, setActiveFilter] = useState(null);
 
+  // Dynamic Offers & Banners from Database
+  const [activeOffers, setActiveOffers] = useState([]);
+  const [activeCoupons, setActiveCoupons] = useState([]);
+  const [banners, setBanners] = useState([]);
+  const [copiedPromo, setCopiedPromo] = useState(null);
+
+  const [dynamicCategories, setDynamicCategories] = useState([]);
+
+  const [favourites, setFavourites] = useState(new Set());
+  const [appConfig, setAppConfig] = useState({ customerDeliveryFee: 20, freeDeliveryThreshold: 0 });
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [zoneCheck, setZoneCheck] = useState(null);
+
+  const [featuredItems, setFeaturedItems] = useState({});
+  const [homeCart, setHomeCart] = useState({});
+  const viewableIds = useRef(new Set());
+
+  // ── Data loading ──────────────────────────────────────────────────────────
   useEffect(() => {
-    // Start animations
-    Animated.parallel([
-      Animated.timing(fadeAnim, {
-        toValue: 1,
-        duration: 1000,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(slideAnim, {
-        toValue: 0,
-        duration: 1000,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(scaleAnim, {
-        toValue: 1,
-        duration: 800,
-        easing: Easing.elastic(1),
-        useNativeDriver: true,
-      }),
-    ]).start();
-
-    // Pulse animation for greeting
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, {
-          toValue: 1.05,
-          duration: 2000,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulseAnim, {
-          toValue: 1,
-          duration: 2000,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-      ])
-    ).start();
-
-    const loadCustomerName = async () => {
+    const init = async () => {
       try {
-        const customerData = await AsyncStorage.getItem('customerData');
-        if (customerData) {
-          const parsedData = JSON.parse(customerData);
-          setCustomerName(parsedData.name || '');
-        }
-      } catch (error) {
-        setCustomerName('');
-      }
+        const cd = await AsyncStorage.getItem('customerData');
+        if (cd) setCustomerName(JSON.parse(cd).name || '');
+      } catch {}
+      await initLocation();
+      fetchActiveOffers();
+      fetchCategories();
+      loadFavourites();
+      fetchDeliveryConfig();
+      fetchNotifications();
+      fetchBanners();
+      loadAllHomeCarts();
     };
-    loadCustomerName();
-    initializeLocationAndLoadRestaurants();
+    init();
   }, []);
 
   useEffect(() => {
-    filterRestaurants();
-  }, [searchQuery, restaurants, selectedCategory, selectedStory]);
-
-  const initializeLocationAndLoadRestaurants = async () => {
-    try {
-      setLocationLoading(true);
-      
-      const location = await locationService.getCurrentLocation();
-      
-      if (location) {
-        console.log('Location service returned:', location);
-        setUserLocation(location);
-        await loadNearbyRestaurants(location.latitude, location.longitude);
-      } else {
-        console.log('Location service failed, using fallback coordinates');
-        const fallbackLocation = { latitude: 28.6139, longitude: 77.2090 };
-        setUserLocation(fallbackLocation);
-        await loadNearbyRestaurants(fallbackLocation.latitude, fallbackLocation.longitude);
+    const unsub = navigation.addListener('focus', () => {
+      fetchNotifications();
+      loadAllHomeCarts();
+    });
+    const sub = DeviceEventEmitter.addListener('clearCart', async (data) => {
+      if (data?.orderType === 'food') {
+        if (data.id) await AsyncStorage.removeItem(`cart_${data.id}`);
+        loadAllHomeCarts();
       }
-    } catch (error) {
-      console.error('Error initializing location:', error);
-      const fallbackLocation = { latitude: 28.6139, longitude: 77.2090 };
-      setUserLocation(fallbackLocation);
-      await loadNearbyRestaurants(fallbackLocation.latitude, fallbackLocation.longitude);
-    } finally {
-      setLocationLoading(false);
-      setLoading(false);
+    });
+    const sub2 = DeviceEventEmitter.addListener('updateCart', (data) => {
+      if (data?.id && data?.cart) {
+        setHomeCart((prev) => ({ ...prev, [data.id]: data.cart }));
+      }
+    });
+    return () => {
+      unsub();
+      sub.remove();
+      sub2.remove();
+    };
+  }, [navigation]);
+
+  useEffect(() => {
+    filterRestaurants();
+  }, [searchQuery, restaurants, selectedCategory, selectedStory, vegOnly, activeFilter]);
+
+  useEffect(() => {
+    if (!userLocation?.latitude || !userLocation?.longitude) return;
+    let active = true;
+    apiService
+      .checkZoneServiceability(userLocation.latitude, userLocation.longitude)
+      .then((res) => {
+        if (active && res.data?.success) {
+          setZoneCheck(res.data);
+        }
+      })
+      .catch(() => {
+        if (active) setZoneCheck(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [userLocation?.latitude, userLocation?.longitude]);
+
+  const fetchNotifications = async () => {
+    try {
+      const res = await apiService.getNotifications();
+      if (res.data?.success) setUnreadNotifications(res.data.unreadCount || 0);
+    } catch {}
+  };
+
+  const fetchBanners = async () => {
+    try {
+      const res = await apiService.getBanners('food');
+      if (res.data?.success) setBanners(res.data.data || []);
+    } catch {}
+  };
+
+  const fetchActiveOffers = async () => {
+    try {
+      const res = await apiService.getActiveOffers();
+      if (res.data?.success) {
+        if (Array.isArray(res.data.data)) setActiveOffers(res.data.data);
+        if (Array.isArray(res.data.coupons)) setActiveCoupons(res.data.coupons);
+      }
+    } catch {}
+  };
+
+  const fetchCategories = async () => {
+    try {
+      const res = await apiService.getFoodCategories();
+      if (res.data?.success && Array.isArray(res.data.data) && res.data.data.length > 0) {
+        setDynamicCategories(res.data.data);
+      }
+    } catch {}
+  };
+
+  const fetchDeliveryConfig = async () => {
+    try {
+      const res = await apiService.getGlobalConfig();
+      if (res.data?.success) {
+        setAppConfig({
+          customerDeliveryFee: res.data.data.customerDeliveryFee ?? 20,
+          freeDeliveryThreshold: res.data.data.freeDeliveryThreshold ?? 0,
+          isRainModeActive: res.data.data.isRainModeActive ?? false,
+          surgeFeeValue: res.data.data.surgeFeeValue ?? 15,
+        });
+      }
+    } catch {}
+  };
+
+  const loadFavourites = async () => {
+    try {
+      const res = await apiService.getFavourites();
+      if (res.data?.success && Array.isArray(res.data.data)) {
+        setFavourites(new Set(res.data.data.map((r) => r._id || r.id)));
+      }
+    } catch {}
+  };
+
+  const isCoordsString = (str) => {
+    if (!str || typeof str !== 'string') return false;
+    return /^-?\d+(\.\d+)?,\s*-?\d+(\.\d+)?$/.test(str.trim());
+  };
+
+  const initLocation = async () => {
+    try {
+      const saved = await locationService.getSavedDeliveryLocation();
+      if (saved && saved.latitude && saved.longitude) {
+        setUserLocation({ latitude: saved.latitude, longitude: saved.longitude });
+        let locName = saved.locality;
+        let fullAddr = saved.address;
+        if (!locName || isCoordsString(locName)) locName = 'Current Location';
+        if (!fullAddr || isCoordsString(fullAddr)) fullAddr = locName;
+        setUserAddress({ locality: locName, fullAddress: fullAddr, city: saved.city || '' });
+
+        if (isCoordsString(saved.address) || isCoordsString(saved.locality) || !saved.locality) {
+          locationService
+            .getDetailedAddressFromLocation(saved.latitude, saved.longitude)
+            .then((detailed) => {
+              if (detailed && detailed.locality) {
+                setUserAddress({
+                  locality: detailed.locality,
+                  fullAddress: detailed.fullAddress,
+                  city: detailed.city,
+                });
+                locationService.saveDeliveryLocation({
+                  ...saved,
+                  address: detailed.fullAddress,
+                  locality: detailed.locality,
+                  city: detailed.city,
+                });
+              }
+            })
+            .catch(() => {});
+        }
+        if (saved.searchRadius) setSearchRadius(saved.searchRadius);
+        await loadNearbyRestaurants(saved.latitude, saved.longitude);
+        return;
+      }
+
+      const loc = await locationService.getCurrentLocation();
+      const l = loc || { latitude: 23.2324, longitude: 77.4344 };
+      setUserLocation(l);
+
+      const detailed = await locationService.getDetailedAddressFromLocation(l.latitude, l.longitude);
+      if (detailed && detailed.locality && !isCoordsString(detailed.locality)) {
+        setUserAddress({
+          locality: detailed.locality,
+          fullAddress: detailed.fullAddress,
+          city: detailed.city,
+        });
+        await locationService.saveDeliveryLocation({
+          latitude: l.latitude,
+          longitude: l.longitude,
+          address: detailed.fullAddress,
+          locality: detailed.locality,
+          city: detailed.city,
+          searchRadius,
+        });
+      } else {
+        const raw = await locationService.getAddressFromLocation(l.latitude, l.longitude);
+        if (raw && !isCoordsString(raw)) {
+          setUserAddress({
+            locality: raw.split(',')[0] || 'Current Location',
+            fullAddress: raw,
+            city: '',
+          });
+        } else {
+          setUserAddress({
+            locality: 'Bhopal Central',
+            fullAddress: 'MP Nagar Zone-II, Bhopal',
+            city: 'Bhopal',
+          });
+        }
+      }
+      await loadNearbyRestaurants(l.latitude, l.longitude);
+    } catch {
+      const fb = { latitude: 23.2324, longitude: 77.4344 };
+      setUserLocation(fb);
+      setUserAddress({
+        locality: 'Bhopal Central',
+        fullAddress: 'MP Nagar Zone-II, Bhopal',
+        city: 'Bhopal',
+      });
+      await loadNearbyRestaurants(fb.latitude, fb.longitude);
     }
   };
 
-  const loadNearbyRestaurants = async (latitude, longitude) => {
+  const handleLocationSet = async (ld) => {
+    setUserLocation({ latitude: ld.latitude, longitude: ld.longitude });
+    let loc = ld.locality;
+    let addr = ld.address;
+    if (!loc || isCoordsString(loc)) loc = 'Selected Location';
+    if (!addr || isCoordsString(addr)) addr = loc;
+    setUserAddress({ locality: loc, fullAddress: addr, city: ld.city || '' });
+    setSearchRadius(ld.searchRadius || 10);
+    await loadNearbyRestaurants(ld.latitude, ld.longitude);
+  };
+
+  const loadNearbyRestaurants = async (lat, lng) => {
     try {
       setLoading(true);
-      console.log('Loading nearby restaurants with coordinates:', { latitude, longitude, searchRadius });
-      
-      const response = await apiService.getNearbyRestaurants(
-        latitude, 
-        longitude, 
-        searchRadius,
-        {}
-      );
-      
-      console.log('Nearby restaurants API response:', response.data);
-      
-      if (response.data && response.data.success) {
-        const transformedRestaurants = response.data.data.map(restaurant => ({
-          id: restaurant.id,
-          name: restaurant.name,
-          cuisine: restaurant.cuisine,
-          rating: restaurant.rating || 0,
-          deliveryTime: restaurant.deliveryTime,
-          estimatedDeliveryTime: restaurant.estimatedDeliveryTime,
-          minOrder: restaurant.minOrder || 100,
-          deliveryFee: restaurant.deliveryFee,
-          image: getRestaurantImageUrl(restaurant.image),
-          isOpen: restaurant.isOpen || false,
-          distance: restaurant.distance,
-          distanceKm: restaurant.distanceKm,
-          address: restaurant.address,
-          totalRatings: restaurant.totalRatings || 0
+      const res = await apiService.getNearbyRestaurants(lat, lng, searchRadius, {});
+      if (res.data?.success) {
+        const transformed = res.data.data.map((r) => ({
+          id: r.id,
+          name: r.name,
+          cuisine: r.cuisine,
+          rating: r.rating || 0,
+          deliveryTime: r.deliveryTime,
+          estimatedDeliveryTime: r.estimatedDeliveryTime,
+          minOrder: r.minOrder || 100,
+          deliveryFee: r.deliveryFee,
+          image: getRestaurantImageUrl(r.image),
+          isOpen: r.isOpen || false,
+          distance: r.distance || (r.distanceKm ? `${Number(r.distanceKm).toFixed(2)} km` : '1.00 km'),
+          distanceKm:
+            r.distanceKm !== undefined && r.distanceKm !== null
+              ? Number(Number(r.distanceKm).toFixed(2))
+              : r.distance
+              ? Number(parseFloat(r.distance).toFixed(2))
+              : 1.0,
+          address:
+            typeof r.address === 'string' && !isCoordsString(r.address)
+              ? r.address
+              : r.name
+              ? `${r.name}, Local Area`
+              : 'Local Area',
+          totalRatings: r.totalRatings || 0,
+          isRecommended: r.isRecommended || false,
+          isPureVeg:
+            r.isPureVeg || r.isVeg || (r.cuisine && r.cuisine.toLowerCase().includes('pure veg')),
+          offers: r.offers || [],
         }));
-        
-        console.log('Transformed nearby restaurants:', transformedRestaurants);
-        setRestaurants(transformedRestaurants);
-        const uniqueCuisines = [
-          ...new Set(transformedRestaurants.map(r => r.cuisine).filter(cuisine => cuisine && cuisine.toLowerCase() !== 'mixed'))
-        ];
-        setCategories(uniqueCuisines);
+        setRestaurants(transformed);
+        setCategories([
+          ...new Set(transformed.map((r) => r.cuisine).filter((c) => c && c.toLowerCase() !== 'mixed')),
+        ]);
       } else {
         setRestaurants([]);
         setCategories([]);
-        Alert.alert('Error', 'Failed to load nearby restaurants');
       }
-    } catch (error) {
-      console.error('Error loading nearby restaurants:', error);
-      console.error('Error details:', error.response?.data);
+    } catch {
       setRestaurants([]);
       setCategories([]);
-      Alert.alert('Error', 'Failed to connect to server. Please check your internet connection.');
     } finally {
       setLoading(false);
     }
   };
 
-  const loadAllRestaurants = async () => {
+  const loadAllHomeCarts = async () => {
     try {
-      setLoading(true);
-      const response = await apiService.getRestaurants();
-      console.log('All restaurants API response:', response.data);
-      
-      if (response.data && response.data.success) {
-        const transformedRestaurants = response.data.data.map(restaurant => ({
-          id: restaurant._id,
-          name: restaurant.name,
-          cuisine: restaurant.cuisine,
-          rating: restaurant.rating || 0,
-          deliveryTime: `${restaurant.deliveryTime?.min || 30}-${restaurant.deliveryTime?.max || 45} min`,
-          estimatedDeliveryTime: `${restaurant.deliveryTime?.min || 30} min`,
-          minOrder: restaurant.minOrder || 100,
-          deliveryFee: restaurant.deliveryFee || 20,
-          image: getRestaurantImageUrl(restaurant.image),
-          isOpen: restaurant.isOpen || false,
-          distance: 'Unknown',
-          distanceKm: null,
-          address: 'Address not available',
-          totalRatings: restaurant.totalRatings || 0
-        }));
-        console.log('Transformed restaurants:', transformedRestaurants);
-        setRestaurants(transformedRestaurants);
-      } else {
-        setRestaurants([]);
-        Alert.alert('Error', 'Failed to load restaurants');
-      }
-    } catch (error) {
-      console.error('Error loading restaurants:', error);
-      setRestaurants([]);
-      Alert.alert('Error', 'Failed to connect to server. Please check your internet connection.');
-    } finally {
-      setLoading(false);
-    }
+      const keys = await AsyncStorage.getAllKeys();
+      const cartKeys = keys.filter((k) => k.startsWith('cart_'));
+      const pairs = await AsyncStorage.multiGet(cartKeys);
+      const carts = {};
+      pairs.forEach(([key, val]) => {
+        if (val) {
+          const rId = key.replace('cart_', '');
+          try {
+            carts[rId] = JSON.parse(val);
+          } catch {}
+        }
+      });
+      setHomeCart(carts);
+    } catch {}
   };
 
   const filterRestaurants = () => {
-    let filtered = restaurants;
-    
-    // Filter by selected story (special filters)
+    let f = [...restaurants];
     if (selectedStory) {
-      filtered = filtered.filter(restaurant => {
-        const cuisineLower = (restaurant.cuisine || '').toLowerCase();
-        const nameLower = (restaurant.name || '').toLowerCase();
-        
-        switch(selectedStory) {
+      const qStory = selectedStory.toLowerCase();
+      f = f.filter((r) => {
+        const c = (r.cuisine || '').toLowerCase();
+        const n = (r.name || '').toLowerCase();
+        if (c.includes(qStory) || n.includes(qStory)) return true;
+        switch (selectedStory) {
           case 'Offers':
-            // Show restaurants with discounts or special offers
-            return restaurant.deliveryFee <= 10 || restaurant.minOrder <= 150;
+            return (r.deliveryFee !== undefined && r.deliveryFee <= 10) || r.minOrder <= 150;
           case 'Healthy':
-            // Show restaurants with healthy cuisines
-            return cuisineLower.includes('healthy') || 
-                   cuisineLower.includes('salad') || 
-                   cuisineLower.includes('vegan') ||
-                   cuisineLower.includes('organic') ||
-                   nameLower.includes('healthy') ||
-                   nameLower.includes('fresh');
+            return c.includes('healthy') || c.includes('salad') || n.includes('healthy');
           case 'Desserts':
-            // Show restaurants with desserts
-            return cuisineLower.includes('dessert') || 
-                   cuisineLower.includes('bakery') || 
-                   cuisineLower.includes('sweet') ||
-                   cuisineLower.includes('cake') ||
-                   cuisineLower.includes('ice cream') ||
-                   nameLower.includes('bakery') ||
-                   nameLower.includes('cake');
+          case 'Bakery':
+          case 'Sweets':
+            return c.includes('dessert') || c.includes('bakery') || c.includes('sweet') || n.includes('cake') || c.includes('mithai');
           case 'Fast Food':
-            // Show fast food restaurants
-            return cuisineLower.includes('fast food') || 
-                   cuisineLower.includes('fastfood') || 
-                   cuisineLower.includes('burger') || 
-                   cuisineLower.includes('pizza') ||
-                   cuisineLower.includes('fries') ||
-                   cuisineLower.includes('chicken') ||
-                   nameLower.includes('burger') ||
-                   nameLower.includes('pizza') ||
-                   nameLower.includes('kfc');
-          case 'Premium':
-            // Show premium/high-rated restaurants
-            return restaurant.rating >= 4 || restaurant.totalRatings >= 100;
+          case 'Pizza':
+            return c.includes('fast food') || c.includes('burger') || c.includes('pizza');
+          case 'Chinese':
+            return c.includes('chinese') || c.includes('noodle') || c.includes('manchurian');
+          case 'Biryani':
+            return c.includes('biryani') || n.includes('biryani');
+          case 'North Indian':
+            return c.includes('north') || c.includes('punjabi') || c.includes('mughlai') || c.includes('curry');
+          case 'Thali':
+            return c.includes('thali') || n.includes('thali');
+          case 'Rolls':
+          case 'Sandwich':
+            return c.includes('roll') || c.includes('wrap') || c.includes('sandwich');
+          case 'Dosa':
+            return c.includes('dosa') || c.includes('south indian') || c.includes('idli');
+          case 'Beverages':
+            return c.includes('beverage') || c.includes('drink') || c.includes('tea') || c.includes('coffee') || c.includes('shake');
           default:
-            return true;
+            return c.includes(qStory) || n.includes(qStory);
         }
       });
     }
-    
-    // Filter by selected category (cuisine)
-    if (selectedCategory) {
-      filtered = filtered.filter(r => r.cuisine === selectedCategory);
+    if (selectedCategory) f = f.filter((r) => r.cuisine === selectedCategory);
+    if (vegOnly) f = f.filter((r) => r.isPureVeg);
+    if (activeFilter === 'min100') f = f.filter((r) => r.minOrder <= 100);
+    if (activeFilter === 'fast') {
+      f = f.filter((r) => {
+        const m = parseInt(r.estimatedDeliveryTime || r.deliveryTime, 10);
+        return !Number.isNaN(m) && m <= 30;
+      });
     }
-    
-    // Enhanced search filtering
+    if (activeFilter === 'rating4') f = f.filter((r) => Number(r.rating || 0) >= 4.0);
+    if (activeFilter === 'offers') {
+      f = f.filter(
+        (r) =>
+          (r.offers && r.offers.length > 0) ||
+          (r.deliveryFee !== undefined && r.deliveryFee <= 10) ||
+          r.minOrder <= 150
+      );
+    }
     if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase().trim();
-      filtered = filtered.filter(restaurant => {
-        // Search in restaurant name
-        if (restaurant.name.toLowerCase().includes(query)) return true;
-        
-        // Search in cuisine type
-        if (restaurant.cuisine && restaurant.cuisine.toLowerCase().includes(query)) return true;
-        
-        // Search in address
-        if (restaurant.address && restaurant.address.toLowerCase().includes(query)) return true;
-        
-        // Search by rating (if user types "4 star" or "4+")
-        if (query.includes('star') || query.includes('rating')) {
-          const ratingMatch = query.match(/(\d+)/);
-          if (ratingMatch) {
-            const rating = parseInt(ratingMatch[1]);
-            return restaurant.rating >= rating;
-          }
-        }
-        
-        // Search by delivery time (if user types "30 min" or "fast")
-        if (query.includes('min') || query.includes('fast') || query.includes('quick')) {
-          const timeMatch = query.match(/(\d+)/);
-          if (timeMatch) {
-            const time = parseInt(timeMatch[1]);
-            const deliveryTime = parseInt(restaurant.estimatedDeliveryTime) || 45;
-            return deliveryTime <= time;
-          }
-        }
-        
-        // Search by price range (if user types "cheap" or "budget")
-        if (query.includes('cheap') || query.includes('budget') || query.includes('low')) {
-          return restaurant.minOrder <= 200;
-        }
-        
-        // Search by delivery fee (if user types "free delivery")
-        if (query.includes('free') && query.includes('delivery')) {
-          return restaurant.deliveryFee <= 0;
-        }
-        
-        return false;
-      });
+      const q = searchQuery.toLowerCase();
+      f = f.filter(
+        (r) => r.name.toLowerCase().includes(q) || (r.cuisine && r.cuisine.toLowerCase().includes(q))
+      );
     }
-    
-    setFilteredRestaurants(filtered);
+    setFilteredRestaurants(f);
   };
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await initializeLocationAndLoadRestaurants();
+    await initLocation();
+    await Promise.all([
+      fetchActiveOffers(),
+      fetchCategories(),
+      fetchBanners(),
+      loadAllHomeCarts(),
+    ]);
     setRefreshing(false);
   };
 
-  const handleLocationRefresh = async () => {
+  const clearFilters = () => {
+    setSelectedCategory(null);
+    setSelectedStory(null);
+    setSearchQuery('');
+    setActiveFilter(null);
+    setVegOnly(false);
+  };
+
+  // ── Featured item loader ──────────────────────────────────────────────────
+  const loadFeaturedItem = useCallback(async (restaurantId) => {
+    if (featuredItems[restaurantId]) return;
+    setFeaturedItems((prev) => ({
+      ...prev,
+      [restaurantId]: { loading: true, item: null, allItems: [] },
+    }));
     try {
-      setLocationLoading(true);
-      const location = await locationService.getCurrentLocation();
-      
-      if (location) {
-        setUserLocation(location);
-        await loadNearbyRestaurants(location.latitude, location.longitude);
+      const res = await apiService.getRestaurantMenu(restaurantId);
+      if (res.data?.success) {
+        const rawItems = res.data.data.menu || [];
+        const items = rawItems.map((it, i) => ({
+          id: it._id || `t${i}`,
+          name: it.name,
+          price: it.price,
+          image: getMenuItemImageUrl(it.image),
+          isVeg: it.isVeg,
+          description: it.description || '',
+          category: it.category || 'Menu',
+          isAvailable: it.isAvailable !== false,
+        }));
+        const featured = items.find((i) => i.isAvailable) || items[0] || null;
+        setFeaturedItems((prev) => ({
+          ...prev,
+          [restaurantId]: { loading: false, item: featured, allItems: items },
+        }));
       } else {
-        Alert.alert('Location Error', 'Unable to get your location. Please check your GPS settings.');
+        setFeaturedItems((prev) => ({
+          ...prev,
+          [restaurantId]: { loading: false, item: null, allItems: [] },
+        }));
       }
-    } catch (error) {
-      console.error('Error refreshing location:', error);
-      Alert.alert('Location Error', 'Failed to refresh location.');
-    } finally {
-      setLocationLoading(false);
+    } catch {
+      setFeaturedItems((prev) => ({
+        ...prev,
+        [restaurantId]: { loading: false, item: null, allItems: [] },
+      }));
     }
-  };
+  }, [featuredItems]);
 
-  const handleLocationSet = async (locationData) => {
-    setUserLocation({
-      latitude: locationData.latitude,
-      longitude: locationData.longitude
+  const onViewableItemsChanged = useRef(({ viewableItems }) => {
+    viewableItems.forEach((vi) => {
+      const rId = vi.item?.id;
+      if (rId && !viewableIds.current.has(rId)) {
+        viewableIds.current.add(rId);
+        loadFeaturedItem(rId);
+      }
     });
-    setSearchRadius(locationData.searchRadius);
-    await loadNearbyRestaurants(locationData.latitude, locationData.longitude);
-    
-    try {
-      const savedAddress = await locationService.saveCurrentLocationAsAddress('Current Location');
-      if (savedAddress) {
-        console.log('Current location saved as delivery address:', savedAddress);
-        Alert.alert(
-          'Location Saved',
-          'Your current location has been saved as a delivery address. You can view it in your profile.',
-          [{ text: 'OK' }]
-        );
-      }
-    } catch (error) {
-      console.error('Error saving location as address:', error);
+  }).current;
+
+  const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 30 }).current;
+
+  useEffect(() => {
+    if (restaurants.length > 0) {
+      restaurants.slice(0, 5).forEach((r) => loadFeaturedItem(r.id));
     }
+  }, [restaurants, loadFeaturedItem]);
+
+  // ── Cart actions ──────────────────────────────────────────────────────────
+  const addItemToCart = useCallback((restaurant, menuItem) => {
+    const rId = restaurant.id;
+    setHomeCart((prev) => {
+      const existing = prev[rId] || [];
+      const found = existing.find((c) => c.id === menuItem.id);
+      const newCart = found
+        ? existing.map((c) => (c.id === menuItem.id ? { ...c, quantity: c.quantity + 1 } : c))
+        : [...existing, { ...menuItem, quantity: 1, restaurantId: rId, restaurantName: restaurant.name }];
+      AsyncStorage.setItem(`cart_${rId}`, JSON.stringify(newCart));
+      return { ...prev, [rId]: newCart };
+    });
+  }, []);
+
+  const removeItemFromCart = useCallback((restaurantId, itemId) => {
+    setHomeCart((prev) => {
+      const existing = prev[restaurantId] || [];
+      const found = existing.find((c) => c.id === itemId);
+      const newCart =
+        found?.quantity > 1
+          ? existing.map((c) => (c.id === itemId ? { ...c, quantity: c.quantity - 1 } : c))
+          : existing.filter((c) => c.id !== itemId);
+      AsyncStorage.setItem(`cart_${restaurantId}`, JSON.stringify(newCart.length ? newCart : []));
+      return { ...prev, [restaurantId]: newCart };
+    });
+  }, []);
+
+  const getItemQty = (restaurantId, itemId) =>
+    (homeCart[restaurantId] || []).find((c) => c.id === itemId)?.quantity || 0;
+
+  const getRestaurantCartTotal = (restaurantId) =>
+    (homeCart[restaurantId] || []).reduce((t, i) => t + i.price * i.quantity, 0);
+
+  const getTotalItemsAllCarts = () =>
+    Object.values(homeCart).reduce((t, cart) => t + cart.reduce((s, i) => s + i.quantity, 0), 0);
+
+  const getTotalAmountAllCarts = () =>
+    Object.values(homeCart).reduce((t, cart) => t + cart.reduce((s, i) => s + i.price * i.quantity, 0), 0);
+
+  const goToRestaurantCart = (restaurantId, restaurantName) => {
+    const cart = homeCart[restaurantId] || [];
+    if (!cart.length) return;
+    const r = restaurants.find((rest) => rest.id === restaurantId) || {
+      id: restaurantId,
+      name: restaurantName,
+    };
+    navigation.navigate('DeliveryInfo', { restaurant: r, cart });
   };
 
-  const stories = [
-    { id: 1, name: 'Offers', image: 'https://images.unsplash.com/photo-1550547660-d9450f859349?w=100&q=80' },
-    { id: 2, name: 'Healthy', image: 'https://images.unsplash.com/photo-1490645935967-10de6ba17061?w=100&q=80' },
-    { id: 3, name: 'Desserts', image: 'https://images.unsplash.com/photo-1551024506-0bccd828d307?w=100&q=80' },
-    { id: 4, name: 'Fast Food', image: 'https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=100&q=80' },
-    { id: 5, name: 'Premium', image: 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=100&q=80' },
-  ];
+  const handleToggleFav = useCallback(async (id) => {
+    try {
+      await apiService.toggleFavourite(id);
+      setFavourites((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+    } catch {}
+  }, []);
 
-  const renderStory = ({ item }) => (
-    <TouchableOpacity 
-      style={{ alignItems: 'center', marginRight: 15, marginTop: 15 }}
-      onPress={() => {
-        // Toggle story selection
-        if (selectedStory === item.name) {
-          setSelectedStory(null);
-          setSelectedCategory(null);
-        } else {
-          setSelectedStory(item.name);
-          setSelectedCategory(null); // Clear category filter when selecting story
-        }
-      }}
-      activeOpacity={0.7}
-    >
-      <LinearGradient
-        colors={selectedStory === item.name 
-          ? ['#FF5722', '#FF8C42'] 
-          : [theme.colors.primary, theme.colors.secondary]
-        }
-        style={{ 
-          width: 70, 
-          height: 70, 
-          borderRadius: 35, 
-          padding: 3, 
-          justifyContent: 'center', 
-          alignItems: 'center',
-          borderWidth: selectedStory === item.name ? 3 : 0,
-          borderColor: selectedStory === item.name ? 'white' : 'transparent',
-          elevation: selectedStory === item.name ? 8 : 2,
-          shadowColor: selectedStory === item.name ? '#FF5722' : '#000',
-          shadowOffset: { width: 0, height: selectedStory === item.name ? 6 : 2 },
-          shadowOpacity: selectedStory === item.name ? 0.3 : 0.1,
-          shadowRadius: selectedStory === item.name ? 8 : 3,
-        }}
-      >
-        <Image 
-          source={{ uri: item.image }} 
-          style={{ 
-            width: 60, 
-            height: 60, 
-            borderRadius: 30, 
-            borderWidth: 2, 
-            borderColor: 'white' 
-          }} 
-        />
-      </LinearGradient>
-      <Text style={{ 
-        color: selectedStory === item.name ? '#FF6B35' : theme.colors.textSecondary, 
-        fontSize: 13, 
-        marginTop: 8, 
-        fontWeight: selectedStory === item.name ? '700' : '600'
-      }}>
-        {item.name}
-      </Text>
-    </TouchableOpacity>
-  );
+  const displayedCategories = useMemo(() => {
+    if (dynamicCategories && dynamicCategories.length > 0) return dynamicCategories;
+    return FOOD_CATEGORIES;
+  }, [dynamicCategories]);
 
-  const renderRestaurant = ({ item, index }) => {
-    return (
-      <Animated.View
-        style={{
-          opacity: fadeAnim,
-          transform: [
-            { translateY: slideAnim },
-            { scale: scaleAnim }
-          ]
-        }}
-      >
-        <TouchableOpacity
-          style={[
-            {
-              backgroundColor: theme.colors.surface,
-              borderRadius: theme.borderRadius.l,
-              marginBottom: theme.spacing.m,
-              overflow: 'hidden',
-              elevation: 8,
-              shadowColor: '#000',
-              shadowOffset: { width: 0, height: 8 },
-              shadowOpacity: 0.3,
-              shadowRadius: 12,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-            },
-            !item.isOpen && styles.closedRestaurantCard
-          ]}
-          onPress={() => {
-            if (!item.isOpen) {
-              Alert.alert(
-                'Restaurant Closed',
-                'This restaurant is currently closed. Please try again later.',
-                [{ text: 'OK' }]
-              );
-              return;
+  const handleCopyCode = useCallback((code) => {
+    if (!code) return;
+    setCopiedPromo(code);
+    showToast(`Promo code "${code}" ready — apply at checkout!`, 'success', 3000);
+    setTimeout(() => setCopiedPromo((prev) => (prev === code ? null : prev)), 3000);
+  }, []);
+
+  // ── Unified Hero Carousel (Admin Banners + Real Offers + Real Coupons) ────
+  const heroSlides = useMemo(() => {
+    const slides = [];
+    const GRADIENTS = [
+      ['#FF5200', '#FC8019'],
+      ['#7C3AED', '#C026D3'],
+      ['#0C831F', '#16A34A'],
+      ['#DC2626', '#F97316'],
+      ['#1D4ED8', '#7C3AED'],
+    ];
+
+    // 1. Admin-uploaded Food Banners
+    (banners || []).forEach((b, i) => {
+      if (b?.imageUrl) {
+        slides.push({
+          kind: 'image',
+          id: b._id || `bn_${i}`,
+          imageUrl: b.imageUrl,
+          title: b.title || '',
+          action: () => {
+            if (b.linkTo === 'restaurant' && b.linkId) {
+              const target = restaurants.find((r) => r.id === b.linkId);
+              if (target) navigation.navigate('RestaurantMenu', { restaurant: target });
+            } else if (b.linkTo === 'grocery_category' || b.linkTo === 'grocery_item') {
+              setActiveTab('mart');
             }
-            navigation.navigate('RestaurantMenu', { restaurant: item });
-          }}
-          activeOpacity={item.isOpen ? 0.8 : 1}
-          disabled={!item.isOpen}
-        >
-          <View style={{ position: 'relative' }}>
-            <Image 
-              source={{ uri: item.image }} 
-              style={{ width: '100%', height: 180, resizeMode: 'cover' }}
-              defaultSource={{ uri: 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=400' }}
-            />
-            <LinearGradient
-              colors={['transparent', 'rgba(0,0,0,0.35)']}
-              style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 100 }}
-            />
-            
-            <BlurView intensity={20} tint="light" style={{
-              position: 'absolute',
-              top: 15,
-              right: 15,
-              flexDirection: 'row',
-              alignItems: 'center',
-              paddingHorizontal: 12,
-              paddingVertical: 6,
-              borderRadius: 20,
-              backgroundColor: item.isOpen ? 'rgba(22, 163, 74, 0.15)' : 'rgba(220, 38, 38, 0.15)',
-              borderWidth: 1,
-              borderColor: item.isOpen ? theme.colors.success : theme.colors.error,
-              overflow: 'hidden'
-            }}>
-              <MaterialIcons name={item.isOpen ? "check-circle" : "cancel"} size={14} color={item.isOpen ? theme.colors.success : theme.colors.error} />
-              <Text style={{ fontSize: 12, fontWeight: 'bold', color: item.isOpen ? theme.colors.success : theme.colors.error, marginLeft: 4 }}>
-                {item.isOpen ? 'OPEN' : 'CLOSED'}
+          },
+        });
+      }
+    });
+
+    // 2. Real MongoDB Offers
+    (activeOffers || []).forEach((o, i) => {
+      const tag =
+        o.customLabel ||
+        (o.type === 'percentage'
+          ? `${o.value}% OFF`
+          : o.type === 'flat'
+          ? `FLAT ₹${o.value} OFF`
+          : o.type === 'free_delivery'
+          ? 'FREE DELIVERY'
+          : 'SPECIAL OFFER');
+      slides.push({
+        kind: 'promo',
+        id: o._id || `ao_${i}`,
+        title: o.title || tag,
+        subtitle: o.description || (o.minOrder ? `Valid on orders above ₹${o.minOrder}` : 'Freshly prepared local favorites'),
+        tag,
+        code: o.code || '',
+        gradient: o.backgroundColor ? [o.backgroundColor, '#0F172A'] : GRADIENTS[i % GRADIENTS.length],
+        emoji: o.type === 'free_delivery' ? '🛵' : '🔥',
+        action: () => {
+          if (o.code) handleCopyCode(o.code);
+          else setActiveFilter((f) => (f === 'offers' ? null : 'offers'));
+        },
+      });
+    });
+
+    // 3. Real MongoDB Coupons
+    (activeCoupons || []).forEach((c, idx) => {
+      if (slides.some((s) => s.code && s.code.toUpperCase() === (c.code || '').toUpperCase())) return;
+      const discountText =
+        c.type === 'percentage'
+          ? `${c.discount}% OFF`
+          : c.type === 'free_delivery'
+          ? 'Free Delivery'
+          : `Flat ₹${c.discount} OFF`;
+      slides.push({
+        kind: 'promo',
+        id: c._id || `cp_${c.code}`,
+        title: discountText,
+        subtitle: c.description || (c.minOrder ? `Orders above ₹${c.minOrder}` : 'Limited-time promo code'),
+        tag: c.customLabel || 'PROMO CODE',
+        code: c.code,
+        gradient: GRADIENTS[(slides.length + idx) % GRADIENTS.length],
+        emoji: '🎁',
+        action: () => handleCopyCode(c.code),
+      });
+    });
+
+    // 4. Fallback welcome banner only when DB has zero banners/offers/coupons
+    if (slides.length === 0) {
+      slides.push({
+        kind: 'promo',
+        id: 'welcome_hero',
+        title: 'Fresh Village Food\nDelivered Hot',
+        subtitle:
+          appConfig.freeDeliveryThreshold > 0
+            ? `Free delivery on orders above ₹${appConfig.freeDeliveryThreshold}`
+            : 'Authentic local kitchens right at your doorstep',
+        tag: 'GAON ZAIKA',
+        code: '',
+        gradient: ['#FF5200', '#FC8019'],
+        emoji: '🍲',
+        action: () => setActiveFilter(null),
+      });
+    }
+
+    return slides;
+  }, [banners, activeOffers, activeCoupons, restaurants, appConfig.freeDeliveryThreshold, handleCopyCode, navigation]);
+
+  // Genuine dynamic offer per restaurant (no fake hardcoded spam)
+  const getRestaurantDynamicOffer = (r) => {
+    if (r.offers && r.offers.length > 0) {
+      const o = r.offers[0];
+      return { main: o.title || 'SPECIAL OFFER', sub: o.description || '' };
+    }
+    if (r.deliveryFee === 0 || (r.deliveryFee !== undefined && r.deliveryFee <= 10)) {
+      return { main: 'FREE DELIVERY', sub: `Min order ₹${r.minOrder || 100}` };
+    }
+    if (r.minOrder && r.minOrder <= 100) {
+      return { main: `STARTS AT ₹${r.minOrder}`, sub: 'Budget-friendly picks' };
+    }
+    return null;
+  };
+
+  // ── RENDER: Dynamic Dual-Mode Header ──────────────────────────────────────
+  const renderHeader = () => {
+    const isMart = activeTab === 'mart';
+    let displayLocality = userAddress.locality;
+    if (!displayLocality || isCoordsString(displayLocality)) {
+      displayLocality = userLocation ? 'Current Location' : 'Set Location';
+    }
+    let displaySubtitle = userAddress.fullAddress;
+    if (!displaySubtitle || isCoordsString(displaySubtitle)) {
+      displaySubtitle = userLocation
+        ? `Within ${Number(searchRadius).toFixed(0)} km • Tap to change`
+        : 'Tap to pick delivery address';
+    }
+
+    return (
+      <LinearGradient
+        colors={
+          isMart
+            ? theme.gradients.martHeader || ['#E2F7EB', '#F3FCF7', '#FFFFFF']
+            : theme.gradients.foodHeader || ['#FFF1E3', '#FFF9F3', '#FFFFFF']
+        }
+        start={{ x: 0, y: 0 }}
+        end={{ x: 0, y: 1 }}
+        style={st.headerGradient}
+      >
+        {/* Top Row: Location + Bell + Avatar */}
+        <View style={st.topRow}>
+          <TouchableOpacity
+            style={st.locationBtn}
+            onPress={() => setShowLocationModal(true)}
+            activeOpacity={0.78}
+          >
+            <View
+              style={[
+                st.locPinWrap,
+                { backgroundColor: isMart ? '#D7F5E3' : '#FFE7D1' },
+              ]}
+            >
+              <MaterialIcons
+                name="navigation"
+                size={17}
+                color={isMart ? MART_PRIMARY : BRAND}
+                style={{ transform: [{ rotate: '45deg' }] }}
+              />
+              <View style={st.locPulseDot} />
+            </View>
+            <View style={st.locationTextWrap}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                <Text style={st.locationLabel} numberOfLines={1}>
+                  {displayLocality}
+                </Text>
+                <MaterialIcons name="keyboard-arrow-down" size={18} color="#0F172A" />
+              </View>
+              <Text style={st.locationAddress} numberOfLines={1}>
+                {displaySubtitle}
               </Text>
-            </BlurView>
-
-            <BlurView intensity={20} tint="light" style={{
-              position: 'absolute',
-              top: 15,
-              left: 15,
-              flexDirection: 'row',
-              alignItems: 'center',
-              paddingHorizontal: 10,
-              paddingVertical: 6,
-              borderRadius: 15,
-              overflow: 'hidden',
-              backgroundColor: 'rgba(255,255,255,0.85)'
-            }}>
-              <MaterialIcons name="star" size={16} color={theme.colors.primary} />
-              <Text style={{ fontSize: 14, fontWeight: 'bold', color: theme.colors.text, marginLeft: 4 }}>{item.rating}</Text>
-            </BlurView>
-          </View>
-
-          <View style={{ padding: theme.spacing.m }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <Text style={{ fontSize: 20, fontWeight: 'bold', color: theme.colors.text, flex: 1 }} numberOfLines={1}>{item.name}</Text>
-              <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>({item.totalRatings}+ ratings)</Text>
             </View>
-            
-            <Text style={{ fontSize: 14, color: theme.colors.primary, fontWeight: '600', marginBottom: 12 }} numberOfLines={1}>
-              {item.cuisine && item.cuisine.toLowerCase() !== 'mixed' ? item.cuisine : 'Premium Dining'}
-            </Text>
-            
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 12, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <MaterialIcons name="schedule" size={14} color={theme.colors.textSecondary} />
-                <Text style={{ marginLeft: 6, fontSize: 13, color: theme.colors.textSecondary }}>{item.estimatedDeliveryTime}</Text>
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <MaterialIcons name="directions-bike" size={14} color={theme.colors.textSecondary} />
-                <Text style={{ marginLeft: 6, fontSize: 13, color: theme.colors.textSecondary }}>{item.distance}</Text>
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <MaterialIcons name="account-balance-wallet" size={14} color={theme.colors.textSecondary} />
-                <Text style={{ marginLeft: 6, fontSize: 13, color: theme.colors.textSecondary }}>₹{item.deliveryFee}</Text>
-              </View>
-            </View>
+          </TouchableOpacity>
+
+          <View style={st.headerActions}>
+            <TouchableOpacity
+              style={st.headerIconBtn}
+              onPress={() => navigation.navigate('Notifications')}
+              activeOpacity={0.8}
+            >
+              <MaterialIcons name="notifications-none" size={22} color="#0F172A" />
+              {unreadNotifications > 0 && (
+                <View
+                  style={[
+                    st.notifBadge,
+                    { backgroundColor: isMart ? MART_PRIMARY : BRAND },
+                  ]}
+                >
+                  <Text style={st.notifBadgeText}>
+                    {unreadNotifications > 9 ? '9+' : unreadNotifications}
+                  </Text>
+                </View>
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[
+                st.avatarBtn,
+                {
+                  backgroundColor: isMart ? MART_PRIMARY : BRAND,
+                  borderColor: isMart ? '#C4EDD2' : '#FFD8B5',
+                },
+              ]}
+              onPress={() => navigation.navigate('Profile')}
+              activeOpacity={0.85}
+            >
+              <Text style={st.avatarText}>
+                {customerName ? customerName.charAt(0).toUpperCase() : 'G'}
+              </Text>
+            </TouchableOpacity>
           </View>
-        </TouchableOpacity>
-      </Animated.View>
+        </View>
+
+        {/* Tactile Dual-Mode Segmented Switcher */}
+        <View style={st.modeTrack}>
+          <TouchableOpacity
+            style={[st.modeTab, !isMart && st.modeTabFoodActive]}
+            onPress={() => setActiveTab('food')}
+            activeOpacity={0.9}
+          >
+            <View style={[st.modeEmojiWrap, !isMart && { backgroundColor: '#FFF4EB' }]}>
+              <Text style={st.modeEmoji}>🍔</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[st.modeTitle, !isMart && { color: '#0F172A', fontWeight: '900' }]}>
+                Food Delivery
+              </Text>
+              <Text style={[st.modeSub, !isMart && { color: '#C25B0A' }]}>
+                Hot meals & cafes
+              </Text>
+            </View>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[st.modeTab, isMart && st.modeTabMartActive]}
+            onPress={() => setActiveTab('mart')}
+            activeOpacity={0.9}
+          >
+            <View style={[st.modeEmojiWrap, isMart && { backgroundColor: '#ECFBF4' }]}>
+              <Text style={st.modeEmoji}>⚡</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <Text style={[st.modeTitle, isMart && { color: '#0F172A', fontWeight: '900' }]}>
+                  Gaon Mart
+                </Text>
+                <View style={st.instantBadge}>
+                  <Text style={st.instantBadgeText}>NEW</Text>
+                </View>
+              </View>
+              <Text style={[st.modeSub, isMart && { color: MART_PRIMARY }]}>
+                Groceries 15–30m
+              </Text>
+            </View>
+          </TouchableOpacity>
+        </View>
+      </LinearGradient>
     );
   };
 
+  // ── RENDER: Food Search Bar + Veg Mode Switch ─────────────────────────────
+  const renderFoodSearchBar = () => (
+    <View style={st.searchRow}>
+      <View style={st.searchBar}>
+        <MaterialIcons name="search" size={21} color={BRAND} style={{ marginRight: 8 }} />
+        <TextInput
+          style={st.searchInput}
+          placeholder='Search "biryani", "pizza" or restaurant...'
+          placeholderTextColor="#8E96A4"
+          value={searchQuery}
+          onChangeText={setSearchQuery}
+          returnKeyType="search"
+          autoCapitalize="none"
+          autoCorrect={false}
+        />
+        {searchQuery.length > 0 ? (
+          <TouchableOpacity
+            onPress={() => setSearchQuery('')}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          >
+            <MaterialIcons name="close" size={19} color="#64748B" />
+          </TouchableOpacity>
+        ) : null}
+      </View>
+
+      <TouchableOpacity
+        activeOpacity={0.85}
+        onPress={() => setVegOnly((v) => !v)}
+        style={[st.vegPill, vegOnly && st.vegPillActive]}
+      >
+        <Text style={[st.vegPillLabel, vegOnly && { color: VEG_GREEN }]}>VEG</Text>
+        <Switch
+          value={vegOnly}
+          onValueChange={setVegOnly}
+          trackColor={{ false: '#E2E8F0', true: VEG_GREEN }}
+          thumbColor="#FFFFFF"
+          style={{ transform: [{ scaleX: 0.72 }, { scaleY: 0.72 }], marginVertical: -6 }}
+        />
+      </TouchableOpacity>
+    </View>
+  );
+
+  // ── RENDER: Food List Header (Hero Carousel + Categories + Quick Filters) ──
+  const renderFoodListHeader = () => {
+    const hasActiveFilter =
+      Boolean(selectedStory) || Boolean(selectedCategory) || Boolean(activeFilter) || vegOnly || Boolean(searchQuery.trim());
+
+    return (
+      <View style={st.whiteCanvas}>
+        {renderFoodSearchBar()}
+
+        {/* Hero Banners & Offers Carousel */}
+        <HomeHeroCarousel
+          slides={heroSlides}
+          copiedPromo={copiedPromo}
+          autoScrollEnabled={activeTab === 'food'}
+        />
+
+        {/* What's on your mind? Circular Categories + Quick Filter Chips */}
+        <HomeCategoryStrip
+          categories={displayedCategories}
+          selectedStory={selectedStory}
+          selectedCategory={selectedCategory}
+          activeFilter={activeFilter}
+          onClearCategory={() => {
+            setSelectedStory(null);
+            setSelectedCategory(null);
+          }}
+          onSelectCategory={(isAll, filterVal, active) => {
+            if (isAll) {
+              setSelectedStory(null);
+              setSelectedCategory(null);
+            } else {
+              setSelectedStory(active ? null : filterVal);
+              setSelectedCategory(null);
+            }
+          }}
+          onToggleFilter={setActiveFilter}
+        />
+
+        {/* Restaurants count header */}
+        <View style={st.countRow}>
+          <View>
+            <Text style={st.countTitle}>
+              {filteredRestaurants.length} restaurant{filteredRestaurants.length === 1 ? '' : 's'} near you
+            </Text>
+            <Text style={st.countSub}>
+              {hasActiveFilter ? 'Filtered results' : 'Handpicked local favorites'}
+            </Text>
+          </View>
+          {hasActiveFilter && (
+            <TouchableOpacity style={st.clearFilterPill} onPress={clearFilters}>
+              <MaterialIcons name="close" size={13} color={BRAND} />
+              <Text style={st.clearFilterText}>Clear</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      </View>
+    );
+  };
+
+  const renderRestaurant = useCallback(
+    ({ item: restaurant }) => {
+      const fi = featuredItems[restaurant.id];
+      const cartItems = homeCart[restaurant.id] || [];
+      const cartTotal = getRestaurantCartTotal(restaurant.id);
+      const isFav = favourites.has(restaurant.id);
+      const dynamicOffer = getRestaurantDynamicOffer(restaurant);
+      const quickQty = fi?.item ? getItemQty(restaurant.id, fi.item.id) : 0;
+
+      return (
+        <RestaurantFoodCard
+          restaurant={restaurant}
+          featuredData={fi}
+          isFav={isFav}
+          onToggleFav={handleToggleFav}
+          onPress={() => navigation.navigate('RestaurantMenu', { restaurant })}
+          cartItems={cartItems}
+          cartTotal={cartTotal}
+          onGoToCart={() => goToRestaurantCart(restaurant.id, restaurant.name)}
+          dynamicOffer={dynamicOffer}
+          quickQty={quickQty}
+          onQuickAdd={addItemToCart}
+          onQuickRemove={removeItemFromCart}
+        />
+      );
+    },
+    [featuredItems, homeCart, favourites, handleToggleFav, addItemToCart, removeItemFromCart, navigation]
+  );
+
+  // ── Skeleton Loading State ────────────────────────────────────────────────
   if (loading) {
     return (
-      <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
-        <View style={styles.header}>
-          <View style={styles.greetingContainer}>
-            <Skeleton colorMode="dark" radius="round" height={60} width={60} />
-            <View style={{ marginLeft: 15, flex: 1, gap: 10 }}>
-              <Skeleton colorMode="dark" width="60%" height={25} />
-              <Skeleton colorMode="dark" width="40%" height={15} />
+      <SafeAreaView style={{ flex: 1, backgroundColor: '#FFFFFF' }}>
+        <StatusBar barStyle="dark-content" backgroundColor="#FFF1E3" />
+        <LinearGradient
+          colors={theme.gradients.foodHeader || ['#FFF1E3', '#FFFFFF']}
+          style={{ padding: 16, paddingTop: STATUS_BAR_HEIGHT + 14, gap: 12 }}
+        >
+          <Skeleton colorMode="light" width="55%" height={20} radius={8} />
+          <Skeleton colorMode="light" width="100%" height={54} radius={18} />
+        </LinearGradient>
+        <View style={{ padding: 16, gap: 18 }}>
+          <Skeleton colorMode="light" width="100%" height={48} radius={15} />
+          <Skeleton colorMode="light" width="100%" height={138} radius={22} />
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+            {[1, 2, 3, 4].map((k) => (
+              <Skeleton key={k} colorMode="light" width={64} height={64} radius={32} />
+            ))}
+          </View>
+          <View style={{ borderRadius: 22, overflow: 'hidden', borderWidth: 1, borderColor: '#EEF0F4' }}>
+            <Skeleton colorMode="light" width="100%" height={190} radius={0} />
+            <View style={{ padding: 14, gap: 8 }}>
+              <Skeleton colorMode="light" width="60%" height={18} radius={6} />
+              <Skeleton colorMode="light" width="42%" height={13} radius={6} />
             </View>
           </View>
-          <View style={{ marginHorizontal: 20 }}>
-            <Skeleton colorMode="dark" width="100%" height={50} radius={16} />
-          </View>
-        </View>
-        
-        <View style={{ padding: 20, gap: 20 }}>
-          {[1, 2, 3].map((key) => (
-            <MotiView
-              key={key}
-              from={{ opacity: 0, translateY: 10 }}
-              animate={{ opacity: 1, translateY: 0 }}
-              transition={{ delay: key * 200 }}
-              style={{
-                backgroundColor: theme.colors.surface,
-                borderRadius: 24,
-                overflow: 'hidden',
-                height: 280
-              }}
-            >
-              <Skeleton colorMode="dark" width="100%" height={180} />
-              <View style={{ padding: 15, gap: 10 }}>
-                <Skeleton colorMode="dark" width="80%" height={24} />
-                <Skeleton colorMode="dark" width="50%" height={16} />
-              </View>
-            </MotiView>
-          ))}
         </View>
       </SafeAreaView>
     );
   }
 
+  const totalCartItems = getTotalItemsAllCarts();
+  const totalCartAmount = getTotalAmountAllCarts();
+  const isMart = activeTab === 'mart';
+
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.background }]}>
-      <StatusBar barStyle="light-content" backgroundColor="#FF5722" translucent={false} />
-      
-      {/* Header with Premium Dark Gradient Background */}
-      <LinearGradient
-        colors={['#FF5722', '#FF6B35', '#FF8C42']}
-        style={styles.header}
-      >
-        <Animated.View 
-          style={[
-            styles.greetingContainer,
-            {
-              opacity: fadeAnim,
-              transform: [
-                { translateY: slideAnim },
-                { scale: scaleAnim }
-              ]
-            }
-          ]}
-        >
-          <Animated.View 
-            style={[
-              styles.greetingIcon,
-              { transform: [{ scale: pulseAnim }] }
-            ]}
-          >
-            <MaterialIcons name="restaurant" size={32} color="white" />
-          </Animated.View>
-          <View style={styles.greetingTexts}>
-            <Text style={styles.greetingText} numberOfLines={1} ellipsizeMode="tail">
-              {customerName ? `Hello, ${customerName.split(' ')[0]}! 👋` : 'Welcome! 👋'}
-            </Text>
-            <Text style={styles.greetingSubtext} numberOfLines={1} ellipsizeMode="tail">What would you like to eat today?</Text>
-          </View>
-        </Animated.View>
-
-        {/* Enhanced Search Bar */}
-        <Animated.View 
-          style={[
-            styles.searchContainer,
-            searchFocused && styles.searchContainerFocused,
-            {
-              opacity: fadeAnim,
-              transform: [{ translateY: slideAnim }]
-            }
-          ]}
-        >
-          <MaterialIcons name="search" size={20} color="#4CAF50" style={styles.searchIcon} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search restaurants, cuisines, or dishes..."
-            placeholderTextColor="#999"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            onFocus={() => setSearchFocused(true)}
-            onBlur={() => setSearchFocused(false)}
-            returnKeyType="search"
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-          {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery('')} style={styles.clearButton}>
-              <MaterialIcons name="close" size={18} color="#999" />
-            </TouchableOpacity>
-          )}
-          <TouchableOpacity style={styles.filterButton}>
-            <MaterialIcons name="tune" size={18} color="#4CAF50" />
-          </TouchableOpacity>
-        </Animated.View>
-
-        {/* Location Status */}
-        <Animated.View 
-          style={[
-            styles.locationStatus,
-            {
-              opacity: fadeAnim,
-              transform: [{ translateY: slideAnim }]
-            }
-          ]}
-        >
-          <MaterialIcons 
-            name={userLocation ? "location-on" : "location-off"} 
-            size={16} 
-            color="white" 
-          />
-          <Text style={styles.locationText}>
-            {userLocation ? `Within ${searchRadius}km of your location` : 'Location disabled'}
-          </Text>
-          {userLocation && (
-            <TouchableOpacity onPress={handleLocationRefresh} disabled={locationLoading}>
-              <MaterialIcons 
-                name="refresh" 
-                size={16} 
-                color="white" 
-                style={locationLoading ? styles.rotating : null}
-              />
-            </TouchableOpacity>
-          )}
-        </Animated.View>
-      </LinearGradient>
-
-      {/* Enhanced Category Chips with Clear Filter */}
-      <Animated.View 
-        style={[
-          styles.categoryChipsContainer,
-          {
-            opacity: fadeAnim,
-            transform: [{ translateY: slideAnim }]
-          }
-        ]}
-      >
-        {(selectedCategory || selectedStory) && (
-          <TouchableOpacity
-            style={styles.clearFilterButton}
-            onPress={() => {
-              setSelectedCategory(null);
-              setSelectedStory(null);
-            }}
-            activeOpacity={0.7}
-          >
-            <MaterialIcons name="close" size={16} color="white" />
-            <Text style={styles.clearFilterText}>Clear Filters</Text>
-          </TouchableOpacity>
-        )}
-        <FlatList
-          data={categories}
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          keyExtractor={(item) => item}
-          renderItem={({ item, index }) => (
-            <Animated.View
-              style={{
-                opacity: fadeAnim,
-                transform: [
-                  { 
-                    translateX: fadeAnim.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [50, 0],
-                    })
-                  }
-                ]
-              }}
-            >
-              <TouchableOpacity
-                style={[
-                  styles.categoryChip,
-                  selectedCategory === item && styles.selectedCategoryChip
-                ]}
-                onPress={() => {
-                  // Toggle category selection
-                  if (selectedCategory === item) {
-                    setSelectedCategory(null);
-                  } else {
-                    setSelectedCategory(item);
-                    setSelectedStory(null); // Clear story filter when selecting category
-                  }
-                }}
-                activeOpacity={0.7}
-              >
-                <MaterialIcons 
-                  name="restaurant-menu" 
-                  size={16} 
-                  color={selectedCategory === item ? "white" : "#4CAF50"} 
-                />
-                <Text
-                  style={[
-                    styles.categoryChipText,
-                    selectedCategory === item && styles.selectedCategoryChipText
-                  ]}
-                >
-                  {item}
-                </Text>
-              </TouchableOpacity>
-            </Animated.View>
-          )}
-        />
-      </Animated.View>
-
-      {/* Search Results Counter + Active Filter Display */}
-      {(searchQuery.trim() || selectedCategory || selectedStory) && (
-        <Animated.View 
-          style={[
-            styles.searchResultsCounter,
-            {
-              opacity: fadeAnim,
-              transform: [{ translateY: slideAnim }]
-            }
-          ]}
-        >
-          <Text style={styles.searchResultsText}>
-            {selectedStory && (
-              <Text style={styles.activeFilterTag}>📌 {selectedStory} • </Text>
-            )}
-            {selectedCategory && (
-              <Text style={styles.activeFilterTag}>🍽️ {selectedCategory} • </Text>
-            )}
-            Found {filteredRestaurants.length} restaurant{filteredRestaurants.length !== 1 ? 's' : ''}
-            {searchQuery.trim() && ` matching "${searchQuery}"`}
-          </Text>
-        </Animated.View>
-      )}
-
-      {/* Stories / Trending Horizontal Bar */}
-      <Animated.View style={{ opacity: fadeAnim, transform: [{ translateY: slideAnim }], paddingBottom: 10 }}>
-        <FlatList
-          data={stories}
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          keyExtractor={(item) => item.id.toString()}
-          renderItem={renderStory}
-          contentContainerStyle={{ paddingHorizontal: 20 }}
-        />
-      </Animated.View>
-
-      {/* Browse by Food Button */}
-      <Animated.View 
-        style={[
-          styles.browseFoodButtonContainer,
-          {
-            opacity: fadeAnim,
-            transform: [{ translateY: slideAnim }]
-          }
-        ]}
-      >
-        <TouchableOpacity
-          style={styles.browseFoodButton}
-          onPress={() => navigation.navigate('FoodBrowse')}
-          activeOpacity={0.7}
-        >
-          <LinearGradient
-            colors={['#1565C0', '#2196F3', '#1976D2']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={styles.browseFoodGradient}
-          >
-            <MaterialIcons name="restaurant-menu" size={20} color="white" />
-            <Text style={styles.browseFoodText}>Browse Foods</Text>
-            <MaterialIcons name="arrow-forward" size={16} color="white" />
-          </LinearGradient>
-        </TouchableOpacity>
-      </Animated.View>
-
-      {/* Restaurants List */}
-      <FlatList
-        data={filteredRestaurants}
-        renderItem={renderRestaurant}
-        keyExtractor={(item, index) => `${item.id}_${index}`}
-        contentContainerStyle={styles.listContainer}
-        refreshControl={
-          <RefreshControl 
-            refreshing={refreshing} 
-            onRefresh={onRefresh}
-            colors={['#4CAF50']}
-            tintColor="#4CAF50"
-          />
-        }
-        showsVerticalScrollIndicator={false}
-        ListEmptyComponent={
-          <Animated.View 
-            style={[
-              styles.emptyContainer,
-              {
-                opacity: fadeAnim,
-                transform: [{ translateY: slideAnim }]
-              }
-            ]}
-          >
-            <View style={styles.emptyIconContainer}>
-              <MaterialIcons name="restaurant" size={64} color="#ccc" />
-            </View>
-            <Text style={styles.emptyText}>No restaurants found</Text>
-            <Text style={styles.emptySubtext}>
-              {userLocation 
-                ? 'Try increasing the search radius or check your location settings'
-                : 'Enable location services to find restaurants near you'
-              }
-            </Text>
-            <TouchableOpacity 
-              style={styles.emptyButton}
-              onPress={() => setShowLocationModal(true)}
-              activeOpacity={0.8}
-            >
-              <LinearGradient
-                colors={['#4CAF50', '#45a049', '#388E3C']}
-                style={styles.emptyButtonGradient}
-              >
-                <MaterialIcons name="location-on" size={20} color="white" />
-                <Text style={styles.emptyButtonText}>Set Location</Text>
-              </LinearGradient>
-            </TouchableOpacity>
-          </Animated.View>
-        }
+    <SafeAreaView style={st.container}>
+      <StatusBar
+        barStyle="dark-content"
+        backgroundColor={isMart ? '#E2F7EB' : '#FFF1E3'}
       />
 
-      {/* Floating Action Button */}
-      <Animated.View 
-        style={[
-          styles.fab,
-          {
-            opacity: fadeAnim,
-            transform: [{ scale: scaleAnim }]
-          }
-        ]}
-      >
-        <TouchableOpacity 
-          style={styles.fabButton}
-          onPress={() => setShowLocationModal(true)}
-          activeOpacity={0.8}
-        >
-          <LinearGradient
-            colors={['#4CAF50', '#45a049', '#388E3C']}
-            style={styles.fabGradient}
-          >
-            <MaterialIcons name="my-location" size={24} color="white" />
-          </LinearGradient>
-        </TouchableOpacity>
-      </Animated.View>
+      {renderHeader()}
 
-      {/* Location Settings Modal */}
+      <ZoneServiceBanner
+        zoneCheck={zoneCheck}
+        activeTab={activeTab}
+        onChangeLocation={() => setShowLocationModal(true)}
+      />
+
+      {appConfig.isRainModeActive && (
+        <View style={st.rainModeBanner}>
+          <Text style={{ fontSize: 16, marginRight: 8 }}>☔</Text>
+          <Text style={st.rainModeText}>
+            Rainy weather — delivery may take a little longer (+₹{appConfig.surgeFeeValue || 15} surge fee).
+          </Text>
+        </View>
+      )}
+
+      {!isMart ? (
+        <>
+          <FlatList
+            data={filteredRestaurants}
+            renderItem={renderRestaurant}
+            keyExtractor={(item, i) => `${item.id}_${i}`}
+            ListHeaderComponent={renderFoodListHeader()}
+            contentContainerStyle={st.listContent}
+            showsVerticalScrollIndicator={false}
+            onViewableItemsChanged={onViewableItemsChanged}
+            viewabilityConfig={viewabilityConfig}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                colors={[BRAND]}
+                tintColor={BRAND}
+              />
+            }
+            ListEmptyComponent={
+              <View style={st.emptyState}>
+                <View style={st.emptyIconCircle}>
+                  <Text style={{ fontSize: 38 }}>🍽️</Text>
+                </View>
+                <Text style={st.emptyTitle}>No restaurants found</Text>
+                <Text style={st.emptySub}>
+                  {userLocation
+                    ? 'Try clearing your filters or expanding your delivery area.'
+                    : 'Set your delivery location to discover nearby kitchens.'}
+                </Text>
+                <View style={st.emptyActions}>
+                  {(selectedStory || selectedCategory || activeFilter || vegOnly || searchQuery) && (
+                    <TouchableOpacity style={st.emptyBtnSecondary} onPress={clearFilters}>
+                      <Text style={st.emptyBtnSecondaryText}>Clear Filters</Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity style={st.emptyBtn} onPress={() => setShowLocationModal(true)}>
+                    <MaterialIcons name="location-on" size={16} color="#FFFFFF" />
+                    <Text style={st.emptyBtnText}>Change Location</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            }
+          />
+
+          {/* Floating Obsidian Global Cart Capsule */}
+          {totalCartItems > 0 && (
+            <MotiView
+              from={{ translateY: 80, opacity: 0 }}
+              animate={{ translateY: 0, opacity: 1 }}
+              transition={{ type: 'spring', damping: 18 }}
+              style={st.globalCartWrap}
+            >
+              <TouchableOpacity
+                style={st.globalCartBar}
+                activeOpacity={0.92}
+                onPress={() => {
+                  const rId = Object.keys(homeCart).find((id) => homeCart[id]?.length > 0);
+                  if (rId) {
+                    const r = restaurants.find((rest) => rest.id === rId) || {
+                      id: rId,
+                      name: 'Restaurant',
+                    };
+                    navigation.navigate('DeliveryInfo', { restaurant: r, cart: homeCart[rId] });
+                  }
+                }}
+                onLongPress={() => {
+                  Alert.alert(
+                    'Clear Cart',
+                    'Do you want to clear all items in your food cart?',
+                    [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Clear All',
+                        style: 'destructive',
+                        onPress: async () => {
+                          const keys = await AsyncStorage.getAllKeys();
+                          const cartKeys = keys.filter((k) => k.startsWith('cart_'));
+                          await AsyncStorage.multiRemove(cartKeys);
+                          setHomeCart({});
+                          DeviceEventEmitter.emit('clearCart', { orderType: 'food' });
+                        },
+                      },
+                    ]
+                  );
+                }}
+              >
+                <View style={st.globalCartLeft}>
+                  <View style={st.globalCartBubble}>
+                    <Text style={st.globalCartBubbleText}>{totalCartItems}</Text>
+                  </View>
+                  <View>
+                    <Text style={st.globalCartTotal}>₹{totalCartAmount}</Text>
+                    <Text style={st.globalCartLabel}>
+                      {totalCartItems} item{totalCartItems > 1 ? 's' : ''} • Hold to clear
+                    </Text>
+                  </View>
+                </View>
+                <View style={st.globalCartCtaPill}>
+                  <Text style={st.globalCartCta}>View Cart</Text>
+                  <MaterialIcons name="arrow-forward" size={15} color="#0F172A" />
+                </View>
+              </TouchableOpacity>
+            </MotiView>
+          )}
+        </>
+      ) : (
+        <View style={{ flex: 1 }}>
+          <GaonMartComponent
+            navigation={navigation}
+            userLocation={userLocation}
+            freeDeliveryThreshold={
+              appConfig.freeDeliveryThreshold > 0 ? appConfig.freeDeliveryThreshold : 200
+            }
+          />
+        </View>
+      )}
+
       <LocationSettingsModal
         visible={showLocationModal}
         onClose={() => setShowLocationModal(false)}
@@ -940,514 +1186,332 @@ const CustomerHomeScreen = ({ navigation }) => {
   );
 };
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#f8f9fa',
+// ── STYLES ────────────────────────────────────────────────────────────────────
+const st = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#FFFFFF' },
+
+  // Dual-Mode Gradient Header
+  headerGradient: {
+    paddingTop: STATUS_BAR_HEIGHT + 8,
+    paddingBottom: 12,
   },
-  loadingContainer: {
-    flex: 1,
-  },
-  loadingGradient: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  loadingIconContainer: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    backgroundColor: 'rgba(255, 255, 255, 0.2)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 30,
-  },
-  loadingText: {
-    marginTop: 20,
-    fontSize: 20,
-    color: 'white',
-    fontWeight: '600',
-    marginBottom: 8,
-  },
-  loadingSubtext: {
-    fontSize: 16,
-    color: 'rgba(255, 255, 255, 0.8)',
-  },
-  header: {
-    paddingTop: 20,
-    paddingBottom: 28,
-    elevation: 16,
-    shadowColor: '#FF5722',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.35,
-    shadowRadius: 16,
-  },
-  greetingContainer: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    paddingHorizontal: 20,
-    marginBottom: 20,
-  },
-  greetingIcon: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: 'rgba(255, 255, 255, 0.25)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 14,
-    borderWidth: 2,
-    borderColor: 'rgba(255, 255, 255, 0.4)',
-    flexShrink: 0,
-  },
-  greetingTexts: {
-    flex: 1,
-    paddingTop: 2,
-  },
-  greetingText: {
-    fontSize: 28,
-    fontWeight: '900',
-    color: 'white',
-    marginBottom: 3,
-    letterSpacing: 0.5,
-  },
-  greetingSubtext: {
-    fontSize: 15,
-    color: 'rgba(255, 255, 255, 0.95)',
-    fontWeight: '500',
-    letterSpacing: 0.3,
-  },
-  searchContainer: {
+  topRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'white',
-    marginHorizontal: 20,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 18,
-    elevation: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.15,
-    shadowRadius: 6,
-    marginBottom: 14,
-  },
-  searchContainerFocused: {
-    elevation: 12,
-    shadowOpacity: 0.25,
-    backgroundColor: '#ffffff',
-  },
-  searchIcon: {
-    marginRight: 10,
-  },
-  searchInput: {
-    flex: 1,
-    fontSize: 14,
-    color: '#333',
-    fontWeight: '500',
-  },
-  clearButton: {
-    padding: 2,
-  },
-  filterButton: {
-    padding: 2,
-    marginLeft: 6,
-  },
-  locationStatus: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.25)',
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 18,
-    alignSelf: 'flex-start',
-    marginHorizontal: 20,
-    marginTop: 4,
-    borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.35)',
-  },
-  locationText: {
-    fontSize: 13,
-    color: 'white',
-    marginLeft: 6,
-    marginRight: 8,
-    fontWeight: '600',
-    letterSpacing: 0.2,
-  },
-  rotating: {
-    transform: [{ rotate: '360deg' }],
-  },
-  categoryChipsContainer: {
-    paddingVertical: 18,
-    paddingHorizontal: 20,
-    backgroundColor: 'white',
-    borderBottomWidth: 0,
-    elevation: 6,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.12,
-    shadowRadius: 6,
-  },
-  categoryChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F8F9FA',
+    justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingVertical: 11,
-    borderRadius: 28,
-    marginRight: 12,
-    borderWidth: 1.5,
-    borderColor: '#E9ECEF',
-    elevation: 4,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 3,
+    marginBottom: 12,
   },
-  selectedCategoryChip: {
-    backgroundColor: '#4CAF50',
-    borderColor: '#4CAF50',
-    elevation: 6,
-    shadowOpacity: 0.2,
-  },
-  categoryChipText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#333',
-    marginLeft: 8,
-  },
-  selectedCategoryChipText: {
-    color: 'white',
-  },
-  clearFilterButton: {
+  locationBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FF5722',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 20,
+    flex: 1,
+    gap: 10,
     marginRight: 10,
-    marginLeft: 20,
-    elevation: 4,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.15,
-    shadowRadius: 3,
   },
-  clearFilterText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: 'white',
-    marginLeft: 6,
-  },
-  searchResultsCounter: {
-    backgroundColor: 'white',
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-  },
-  searchResultsText: {
-    fontSize: 14,
-    color: '#666',
-    fontWeight: '500',
-    textAlign: 'center',
-  },
-  activeFilterTag: {
-    color: '#FF6B35',
-    fontWeight: '700',
-    fontSize: 13,
-  },
-  listContainer: {
-    padding: 16,
-  },
-  restaurantCard: {
-    backgroundColor: 'white',
-    borderRadius: 16,
-    marginBottom: 16,
-    elevation: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.12,
-    shadowRadius: 8,
-    overflow: 'hidden',
-  },
-  closedRestaurantCard: {
-    opacity: 0.7,
-  },
-  imageContainer: {
+  locPinWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 13,
+    justifyContent: 'center',
+    alignItems: 'center',
     position: 'relative',
   },
-  restaurantImage: {
-    width: '100%',
-    height: 150,
-    resizeMode: 'cover',
-  },
-  imageOverlay: {
+  locPulseDot: {
     position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: 60,
+    top: 6,
+    right: 6,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: '#16A34A',
+    borderWidth: 1,
+    borderColor: '#FFFFFF',
   },
-  statusBadge: {
-    position: 'absolute',
-    top: 15,
-    right: 15,
+  locationTextWrap: { flex: 1 },
+  locationLabel: {
+    color: '#0F172A',
+    fontSize: 16.5,
+    fontWeight: '900',
+    letterSpacing: -0.3,
+    flexShrink: 1,
+  },
+  locationAddress: {
+    color: '#5B6270',
+    fontSize: 11.5,
+    fontWeight: '600',
+    marginTop: 1,
+  },
+  headerActions: {
     flexDirection: 'row',
+    gap: 9,
     alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 20,
-    elevation: 6,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.3,
+  },
+  headerIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#FFFFFF',
+    justifyContent: 'center',
+    alignItems: 'center',
+    position: 'relative',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
     shadowRadius: 6,
+    elevation: 2,
   },
-  statusText: {
-    fontSize: 12,
-    fontWeight: 'bold',
-    color: 'white',
-    marginLeft: 4,
-  },
-  ratingBadge: {
+  notifBadge: {
     position: 'absolute',
-    top: 15,
-    left: 15,
-    flexDirection: 'row',
+    top: 1,
+    right: 1,
+    borderRadius: 8,
+    minWidth: 16,
+    height: 16,
+    justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.8)',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 15,
+    paddingHorizontal: 3,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
   },
-  ratingText: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: 'white',
-    marginLeft: 4,
-  },
-  quickInfoOverlay: {
-    position: 'absolute',
-    bottom: 15,
-    left: 15,
-    flexDirection: 'row',
-    gap: 15,
-  },
-  quickInfoItem: {
-    flexDirection: 'row',
+  notifBadgeText: { color: '#FFFFFF', fontSize: 9, fontWeight: '900' },
+  avatarBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.7)',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 12,
+    borderWidth: 2,
   },
-  quickInfoText: {
-    fontSize: 12,
-    color: 'white',
-    marginLeft: 4,
-    fontWeight: '500',
-  },
-  restaurantInfo: {
-    padding: 12,
-  },
-  restaurantHeader: {
+  avatarText: { color: '#FFFFFF', fontSize: 15, fontWeight: '900' },
+
+  // Tactile Segmented Mode Switcher
+  modeTrack: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 6,
+    marginHorizontal: 14,
+    padding: 4,
+    borderRadius: 18,
+    backgroundColor: 'rgba(15,23,42,0.055)',
+    gap: 4,
   },
-  restaurantName: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#333',
+  modeTab: {
     flex: 1,
-  },
-  ratingContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-  },
-  ratingValue: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#333',
-    marginLeft: 3,
-  },
-  ratingCount: {
-    fontSize: 11,
-    color: '#666',
-    marginLeft: 3,
-  },
-  cuisine: {
-    fontSize: 14,
-    color: '#4CAF50',
-    fontWeight: '600',
-    marginBottom: 6,
-  },
-  locationInfo: {
-    marginBottom: 8,
-  },
-  locationItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 2,
-  },
-  locationText: {
-    fontSize: 12,
-    color: '#666',
-    marginLeft: 4,
-    fontWeight: '500',
-  },
-  addressText: {
-    fontSize: 11,
-    color: '#999',
-    marginLeft: 20,
-    fontStyle: 'italic',
-  },
-  restaurantDetails: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingTop: 6,
-    borderTopWidth: 1,
-    borderTopColor: '#f0f0f0',
-    marginBottom: 8,
-  },
-  detailItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  detailText: {
-    marginLeft: 4,
-    fontSize: 12,
-    color: '#666',
-    fontWeight: '500',
-  },
-  orderNowButton: {
-    borderRadius: 25,
-    overflow: 'hidden',
-    elevation: 6,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.3,
-    shadowRadius: 6,
-  },
-  orderNowGradient: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-  },
-  orderNowText: {
-    color: 'white',
-    fontSize: 14,
-    fontWeight: '600',
-    marginLeft: 6,
-  },
-  emptyContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingVertical: 80,
-  },
-  emptyIconContainer: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    backgroundColor: '#f8f9fa',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  emptyText: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#333',
-    marginBottom: 8,
-  },
-  emptySubtext: {
-    fontSize: 16,
-    color: '#666',
-    textAlign: 'center',
-    paddingHorizontal: 40,
-    marginBottom: 30,
-    lineHeight: 24,
-  },
-  emptyButton: {
-    borderRadius: 25,
-    overflow: 'hidden',
-    elevation: 6,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.3,
-    shadowRadius: 6,
-  },
-  emptyButtonGradient: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 30,
-    paddingVertical: 15,
-  },
-  emptyButtonText: {
-    color: 'white',
-    fontSize: 16,
-    fontWeight: '600',
-    marginLeft: 8,
-  },
-  fab: {
-    position: 'absolute',
-    bottom: 30,
-    right: 20,
-  },
-  fabButton: {
-    borderRadius: 30,
-    overflow: 'hidden',
-  },
-  fabGradient: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    justifyContent: 'center',
-    alignItems: 'center',
-    elevation: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-  },
-  browseFoodButtonContainer: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-  },
-  browseFoodButton: {
-    borderRadius: 12,
-    overflow: 'hidden',
-    elevation: 5,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.2,
-    shadowRadius: 5,
-  },
-  browseFoodGradient: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
     gap: 8,
-    paddingVertical: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  modeTabFoodActive: {
+    backgroundColor: '#FFFFFF',
+    borderColor: '#FFD6B0',
+    shadowColor: '#FC8019',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  modeTabMartActive: {
+    backgroundColor: '#FFFFFF',
+    borderColor: '#B8E8C7',
+    shadowColor: '#0C831F',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+    elevation: 3,
+  },
+  modeEmojiWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255,255,255,0.65)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  modeEmoji: { fontSize: 19 },
+  modeTitle: { fontSize: 13, fontWeight: '700', color: '#475569' },
+  modeSub: { fontSize: 10, fontWeight: '600', color: '#64748B', marginTop: 1 },
+  instantBadge: {
+    backgroundColor: MART_PRIMARY,
+    paddingHorizontal: 4.5,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  instantBadgeText: { color: '#FFFFFF', fontSize: 7.5, fontWeight: '900', letterSpacing: 0.3 },
+
+  // Rain Mode
+  rainModeBanner: {
+    backgroundColor: '#1E3A5F',
+    paddingVertical: 8,
     paddingHorizontal: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
   },
-  browseFoodText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: 'white',
+  rainModeText: { color: '#FFFFFF', fontSize: 11.5, fontWeight: '700', flex: 1 },
+
+  // Food Search Bar
+  whiteCanvas: { backgroundColor: '#FFFFFF' },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingTop: 8,
+    paddingBottom: 10,
+    gap: 10,
+  },
+  searchBar: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F4F5F8',
+    borderRadius: 15,
+    paddingHorizontal: 13,
+    height: 48,
+    borderWidth: 1,
+    borderColor: '#E9ECF1',
+  },
+  searchInput: { flex: 1, fontSize: 13.5, color: '#0F172A', fontWeight: '600' },
+  vegPill: {
+    height: 48,
+    paddingHorizontal: 8,
+    borderRadius: 14,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  vegPillActive: {
+    backgroundColor: '#ECFDF3',
+    borderColor: VEG_GREEN,
+  },
+  vegPillLabel: {
+    fontSize: 9.5,
+    fontWeight: '900',
+    color: '#475569',
     letterSpacing: 0.5,
+    marginBottom: 1,
   },
+
+  // Count Header
+  countRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 14,
+    backgroundColor: '#F4F5F7',
+  },
+  countTitle: {
+    fontSize: 16.5,
+    fontWeight: '900',
+    color: '#0F172A',
+    letterSpacing: -0.3,
+  },
+  countSub: {
+    fontSize: 11.5,
+    color: '#64748B',
+    fontWeight: '600',
+    marginTop: 1,
+  },
+  clearFilterPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FFF4EB',
+    borderWidth: 1,
+    borderColor: '#FFD6B0',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  clearFilterText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: BRAND,
+  },
+
+  // List Container
+  listContent: {
+    paddingBottom: 112,
+    backgroundColor: '#F4F5F7',
+  },
+
+  // Empty State
+  emptyState: { alignItems: 'center', paddingTop: 52, paddingHorizontal: 28 },
+  emptyIconCircle: {
+    width: 82,
+    height: 82,
+    borderRadius: 41,
+    backgroundColor: '#FFF4EB',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  emptyTitle: { fontSize: 18, fontWeight: '900', color: '#0F172A', marginTop: 14 },
+  emptySub: { fontSize: 13, color: '#64748B', marginTop: 6, textAlign: 'center', lineHeight: 19 },
+  emptyActions: { flexDirection: 'row', gap: 10, marginTop: 20 },
+  emptyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: BRAND,
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    borderRadius: 13,
+  },
+  emptyBtnText: { color: '#FFFFFF', fontWeight: '800', fontSize: 13.5 },
+  emptyBtnSecondary: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 13,
+  },
+  emptyBtnSecondaryText: { color: '#0F172A', fontWeight: '800', fontSize: 13.5 },
+
+  // Floating Global Cart Capsule
+  globalCartWrap: { position: 'absolute', bottom: 14, left: 14, right: 14, zIndex: 200 },
+  globalCartBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#0F172A',
+    borderRadius: 20,
+    paddingVertical: 12,
+    paddingHorizontal: 15,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.3,
+    shadowRadius: 16,
+    elevation: 10,
+  },
+  globalCartLeft: { flexDirection: 'row', alignItems: 'center', gap: 11 },
+  globalCartBubble: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: BRAND,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  globalCartBubbleText: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '900' },
+  globalCartTotal: { color: '#FFFFFF', fontSize: 16.5, fontWeight: '900', letterSpacing: -0.2 },
+  globalCartLabel: { color: 'rgba(255,255,255,0.72)', fontSize: 10.5, fontWeight: '600' },
+  globalCartCtaPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 12,
+  },
+  globalCartCta: { color: '#0F172A', fontSize: 13, fontWeight: '900' },
 });
 
-export default CustomerHomeScreen; 
+export default CustomerHomeScreen;

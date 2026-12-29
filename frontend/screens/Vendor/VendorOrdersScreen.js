@@ -1,30 +1,39 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  View, 
-  Text, 
-  StyleSheet, 
-  FlatList, 
-  TouchableOpacity, 
-  SafeAreaView, 
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  FlatList,
+  ScrollView,
+  TouchableOpacity,
   Alert,
   ActivityIndicator,
   RefreshControl,
   Modal,
   TextInput,
-  StatusBar
+  StatusBar,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import apiService from '../../services/apiService';
 import { useVendor } from '../../hooks/useVendor';
+import { connectSocket, joinVendorRoom } from '../../services/socketService';
+import { showToast } from '../../components/ToastProvider';
 import { theme } from '../../utils/theme';
-import { MotiView, AnimatePresence } from 'moti';
-import { LinearGradient } from 'expo-linear-gradient';
-import { BlurView } from 'expo-blur';
 
-
+const FILTER_TABS = [
+  { key: 'all', label: 'All' },
+  { key: 'new', label: 'New' },
+  { key: 'preparing', label: 'Preparing' },
+  { key: 'ready', label: 'Ready/Out' },
+  { key: 'completed', label: 'Completed' },
+];
 
 const VendorOrdersScreen = () => {
   const [orders, setOrders] = useState([]);
+  const [activeFilter, setActiveFilter] = useState('all');
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [cancelModalVisible, setCancelModalVisible] = useState(false);
@@ -33,49 +42,66 @@ const VendorOrdersScreen = () => {
   const { vendorId, loading: vendorLoading } = useVendor();
 
   useEffect(() => {
-    if (vendorId && !vendorLoading) {
-      console.log('Vendor data loaded:', vendorId);
-      loadOrders();
-    }
+    if (!vendorId || vendorLoading) return;
+    loadOrders();
+
+    let mounted = true;
+    let activeSocket = null;
+
+    const handleNewOrder = (payload) => {
+      if (!mounted) return;
+      showToast(
+        `New order received!${payload?.orderId ? ` #${payload.orderId}` : ''}`,
+        'success'
+      );
+      loadOrders(false);
+    };
+
+    const handleOrderStatusUpdated = () => {
+      if (!mounted) return;
+      loadOrders(false);
+    };
+
+    (async () => {
+      const s = await connectSocket();
+      if (!mounted || !s) return;
+      activeSocket = s;
+      s.on('newOrder', handleNewOrder);
+      s.on('orderStatusUpdated', handleOrderStatusUpdated);
+      joinVendorRoom(vendorId);
+    })();
+
+    return () => {
+      mounted = false;
+      if (activeSocket) {
+        activeSocket.off('newOrder', handleNewOrder);
+        activeSocket.off('orderStatusUpdated', handleOrderStatusUpdated);
+      }
+    };
   }, [vendorId, vendorLoading]);
 
-  const loadOrders = async () => {
-    if (!vendorId) {
-      console.log('No vendor ID available');
-      return;
-    }
+  const loadOrders = async (showSpinner = true) => {
+    if (!vendorId) return;
 
-    console.log('Loading orders for vendor ID:', vendorId);
-    setLoading(true);
+    if (showSpinner) setLoading(true);
     try {
-      // First, let's test if the vendor has any restaurants
-      console.log('Testing vendor restaurants...');
-      
       const response = await apiService.getVendorOrders(vendorId);
-      console.log('Vendor orders API response:', response);
-      console.log('Vendor orders data:', response.data);
-      console.log('Orders array:', response.data?.data);
-      console.log('Orders count:', response.data?.data?.length);
-      
       if (response.data && response.data.success) {
         setOrders(response.data.data || []);
       } else {
-        console.log('API response not successful:', response.data);
         setOrders([]);
       }
     } catch (error) {
       console.error('Error loading vendor orders:', error);
-      console.error('Error response:', error.response?.data);
-      console.error('Error status:', error.response?.status);
       setOrders([]);
     } finally {
-      setLoading(false);
+      if (showSpinner) setLoading(false);
     }
   };
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await loadOrders();
+    await loadOrders(false);
     setRefreshing(false);
   };
 
@@ -89,29 +115,23 @@ const VendorOrdersScreen = () => {
           text: 'Update',
           onPress: async () => {
             try {
-              console.log('Updating order status:', { orderId, newStatus });
               const response = await apiService.updateOrderStatus(orderId, newStatus);
-              console.log('Status update response:', response.data);
-              
               if (response.data && response.data.success) {
                 Alert.alert('Success', `Order status updated to ${newStatus}`);
-                loadOrders(); // Refresh orders
+                loadOrders();
               } else {
                 Alert.alert('Error', 'Failed to update order status');
               }
             } catch (error) {
               console.error('Error updating order status:', error);
-              console.error('Error response:', error.response?.data);
-              console.error('Error status:', error.response?.status);
-              console.error('Error message:', error.response?.data?.message);
-              
-              const errorMessage = error.response?.data?.message || 
-                                 error.response?.data?.errors?.[0]?.msg || 
-                                 'Failed to update order status';
+              const errorMessage =
+                error.response?.data?.message ||
+                error.response?.data?.errors?.[0]?.msg ||
+                'Failed to update order status';
               Alert.alert('Error', errorMessage);
             }
-          }
-        }
+          },
+        },
       ]
     );
   };
@@ -121,6 +141,7 @@ const VendorOrdersScreen = () => {
     setCancelReason('');
     setCancelModalVisible(true);
   };
+
   const confirmCancelOrder = async () => {
     if (!cancelReason.trim()) {
       Alert.alert('Reason required', 'Please enter a reason for cancellation.');
@@ -141,49 +162,97 @@ const VendorOrdersScreen = () => {
     }
   };
 
-  const getStatusColor = (status) => {
+  const getStatusTheme = (status) => {
     switch (status) {
-      case 'Order Placed': return '#B38E22'; // Champagne
-      case 'Accepted': return theme.colors.primary; // Gold
-      case 'Preparing': return '#673AB7'; // Deep Purple glow
-      case 'Out for Delivery': return '#FF5722'; // Orange
-      case 'Delivered': return theme.colors.success; // Emerald
-      case 'Cancelled': return theme.colors.error; // Crimson
-      default: return theme.colors.textSecondary;
-    }
-  };
-
-  const getStatusIcon = (status) => {
-    switch (status) {
-      case 'Order Placed': return 'receipt';
-      case 'Accepted': return 'check-circle';
-      case 'Preparing': return 'restaurant';
-      case 'Out for Delivery': return 'delivery-dining';
-      case 'Delivered': return 'done-all';
-      case 'Cancelled': return 'cancel';
-      default: return 'receipt';
+      case 'Order Placed':
+        return {
+          color: theme.colors.partnerPending,
+          bg: theme.colors.partnerPendingLight,
+          icon: 'notifications-active',
+        };
+      case 'Accepted':
+        return {
+          color: theme.colors.partnerReady,
+          bg: theme.colors.partnerReadyLight,
+          icon: 'check-circle',
+        };
+      case 'Preparing':
+        return {
+          color: theme.colors.partnerPrimaryDark,
+          bg: theme.colors.partnerPrimaryLight,
+          icon: 'restaurant',
+        };
+      case 'Out for Delivery':
+        return {
+          color: theme.colors.partnerInfo,
+          bg: theme.colors.partnerInfoLight,
+          icon: 'delivery-dining',
+        };
+      case 'Delivered':
+        return {
+          color: theme.colors.partnerReady,
+          bg: theme.colors.partnerReadyLight,
+          icon: 'done-all',
+        };
+      case 'Cancelled':
+        return {
+          color: theme.colors.partnerDanger,
+          bg: theme.colors.partnerDangerLight,
+          icon: 'cancel',
+        };
+      default:
+        return {
+          color: theme.colors.textSecondary,
+          bg: '#F1F3F6',
+          icon: 'receipt',
+        };
     }
   };
 
   const canUpdateStatus = (currentStatus, newStatus) => {
     const statusFlow = {
       'Order Placed': ['Accepted', 'Cancelled'],
-      'Accepted': ['Preparing', 'Cancelled'],
-      'Preparing': ['Out for Delivery', 'Cancelled'],
-      'Out for Delivery': [], // Can't change once out for delivery
-      'Delivered': [], // Final status
-      'Cancelled': [] // Final status
+      Accepted: ['Preparing', 'Cancelled'],
+      Preparing: ['Out for Delivery', 'Cancelled'],
+      'Out for Delivery': [],
+      Delivered: [],
+      Cancelled: [],
     };
     return statusFlow[currentStatus]?.includes(newStatus) || false;
   };
 
+  const counts = useMemo(() => {
+    return {
+      all: orders.length,
+      new: orders.filter((o) => o.status === 'Order Placed').length,
+      preparing: orders.filter((o) => o.status === 'Accepted' || o.status === 'Preparing').length,
+      ready: orders.filter((o) => o.status === 'Out for Delivery').length,
+      completed: orders.filter((o) => o.status === 'Delivered' || o.status === 'Cancelled').length,
+    };
+  }, [orders]);
+
+  const filteredOrders = useMemo(() => {
+    switch (activeFilter) {
+      case 'new':
+        return orders.filter((o) => o.status === 'Order Placed');
+      case 'preparing':
+        return orders.filter((o) => o.status === 'Accepted' || o.status === 'Preparing');
+      case 'ready':
+        return orders.filter((o) => o.status === 'Out for Delivery');
+      case 'completed':
+        return orders.filter((o) => o.status === 'Delivered' || o.status === 'Cancelled');
+      default:
+        return orders;
+    }
+  }, [orders, activeFilter]);
+
   if (vendorLoading) {
     return (
-      <SafeAreaView style={styles.container}>
-        <StatusBar barStyle="light-content" backgroundColor={theme.colors.background} />
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={theme.colors.primary} />
-          <Text style={styles.loadingText}>Loading Intelligence...</Text>
+      <SafeAreaView style={styles.container} edges={['top']}>
+        <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+        <View style={styles.centerBox}>
+          <ActivityIndicator size="large" color={theme.colors.partnerPrimary} />
+          <Text style={styles.loadingText}>Loading kitchen feed...</Text>
         </View>
       </SafeAreaView>
     );
@@ -191,453 +260,784 @@ const VendorOrdersScreen = () => {
 
   if (!vendorId) {
     return (
-      <SafeAreaView style={styles.container}>
-        <StatusBar barStyle="light-content" backgroundColor={theme.colors.background} />
-        <View style={styles.loadingContainer}>
+      <SafeAreaView style={styles.container} edges={['top']}>
+        <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+        <View style={styles.centerBox}>
           <Text style={styles.loadingText}>Vendor authentication failed</Text>
         </View>
       </SafeAreaView>
     );
   }
 
-  const renderOrder = ({ item, index }) => {
+  const renderOrder = ({ item }) => {
+    const st = getStatusTheme(item.status);
+    const isCancelable = ['Order Placed', 'Accepted', 'Preparing'].includes(item.status);
+
     return (
-      <MotiView 
-        from={{ opacity: 0, scale: 0.95, translateY: 20 }}
-        animate={{ opacity: 1, scale: 1, translateY: 0 }}
-        transition={{ type: 'timing', duration: 500, delay: index * 100 }}
-      >
-        <LinearGradient 
-          colors={[theme.colors.surface, 'rgba(30, 30, 30, 0.9)']}
-          style={styles.orderCard}
-        >
+      <View style={styles.orderCard}>
+        <View style={[styles.statusStrip, { backgroundColor: st.color }]} />
+
+        <View style={styles.orderInner}>
+          {/* Order ID & Status Pill */}
           <View style={styles.orderHeader}>
-            <View style={styles.orderInfo}>
-              <Text style={styles.orderId}>ORDER #{item.orderId?.toUpperCase()}</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.orderId}>#{item.orderId?.toUpperCase() || 'ORDER'}</Text>
               <Text style={styles.orderTime}>
                 {item.createdAt ? new Date(item.createdAt).toLocaleString() : 'N/A'}
               </Text>
             </View>
-            <View style={[styles.statusBadge, { backgroundColor: `${getStatusColor(item.status)}20`, borderColor: getStatusColor(item.status), borderWidth: 1 }]}>
-              <MaterialIcons name={getStatusIcon(item.status)} size={14} color={getStatusColor(item.status)} />
-              <Text style={[styles.statusText, { color: getStatusColor(item.status) }]}>{item.status.toUpperCase()}</Text>
+            <View style={[styles.statusBadge, { backgroundColor: st.bg }]}>
+              <MaterialIcons name={st.icon} size={14} color={st.color} />
+              <Text style={[styles.statusText, { color: st.color }]}>
+                {item.status?.toUpperCase()}
+              </Text>
             </View>
           </View>
 
-          <View style={styles.customerInfo}>
-            <Text style={styles.customerName}>{item.customerInfo?.name || 'N/A'}</Text>
-            <Text style={styles.customerPhone}><MaterialIcons name="phone" size={12} color={theme.colors.primary} /> {item.customerInfo?.phone || 'N/A'}</Text>
-            <Text style={styles.customerAddress} numberOfLines={2}><MaterialIcons name="location-on" size={12} color={theme.colors.primary} /> {item.customerInfo?.address || 'N/A'}</Text>
-          </View>
-
-          <View style={styles.itemsContainer}>
-            <Text style={styles.itemsTitle}>ORDER DETAILS</Text>
-            {item.items && item.items.map((orderItem, index) => (
-              <View key={index} style={styles.orderItemRow}>
-                <Text style={styles.orderItemQuantity}>{orderItem.quantity}x</Text>
-                <Text style={styles.orderItemName}>{orderItem.name}</Text>
-                <Text style={styles.orderItemPrice}>₹{orderItem.price * orderItem.quantity}</Text>
+          {/* Customer Block */}
+          <View style={styles.customerCard}>
+            <View style={styles.customerRow}>
+              <View style={styles.customerAvatar}>
+                <Text style={styles.customerInitials}>
+                  {item.customerInfo?.name ? item.customerInfo.name.charAt(0).toUpperCase() : 'C'}
+                </Text>
               </View>
-            ))}
+              <View style={{ flex: 1 }}>
+                <Text style={styles.customerName} numberOfLines={1}>
+                  {item.customerInfo?.name || 'Customer'}
+                </Text>
+                <View style={styles.phoneRow}>
+                  <MaterialIcons name="phone" size={13} color={theme.colors.textSecondary} />
+                  <Text style={styles.customerPhone}>{item.customerInfo?.phone || 'N/A'}</Text>
+                </View>
+              </View>
+            </View>
+            <View style={styles.addressRow}>
+              <MaterialIcons
+                name="location-on"
+                size={15}
+                color={theme.colors.textTertiary}
+                style={{ marginTop: 1 }}
+              />
+              <Text style={styles.customerAddress} numberOfLines={2}>
+                {item.customerInfo?.address || 'Address not provided'}
+              </Text>
+            </View>
           </View>
 
-          <View style={styles.orderTotal}>
-            <Text style={styles.totalLabel}>TOTAL AMOUNT</Text>
-            <Text style={styles.totalText}>₹{item.totalAmount || 0}</Text>
-          </View>
-
-          <View style={styles.actions}>
-            {canUpdateStatus(item.status, 'Accepted') && (
-              <TouchableOpacity 
-                style={[styles.actionBtn, { borderColor: theme.colors.primary, borderWidth: 1, backgroundColor: 'rgba(212,175,55,0.1)' }]} 
-                onPress={() => handleStatusChange(item._id, 'Accepted')}
-              >
-                <MaterialIcons name="check-circle" size={16} color={theme.colors.primary} />
-                <Text style={[styles.actionText, { color: theme.colors.primary }]}>ACCEPT</Text>
-              </TouchableOpacity>
-            )}
-            
-            {canUpdateStatus(item.status, 'Preparing') && (
-              <TouchableOpacity 
-                style={[styles.actionBtn, { borderColor: '#9C27B0', borderWidth: 1, backgroundColor: 'rgba(156,39,176,0.1)' }]} 
-                onPress={() => handleStatusChange(item._id, 'Preparing')}
-              >
-                <MaterialIcons name="restaurant" size={16} color="#9C27B0" />
-                <Text style={[styles.actionText, { color: '#9C27B0' }]}>PREPARING</Text>
-              </TouchableOpacity>
-            )}
-            
-            {canUpdateStatus(item.status, 'Out for Delivery') && (
-              <TouchableOpacity 
-                style={[styles.actionBtn, { borderColor: '#2196F3', borderWidth: 1, backgroundColor: 'rgba(33,150,243,0.1)' }]} 
-                onPress={() => handleStatusChange(item._id, 'Out for Delivery')}
-              >
-                <MaterialIcons name="local-shipping" size={16} color="#2196F3" />
-                <Text style={[styles.actionText, { color: '#2196F3' }]}>READY</Text>
-              </TouchableOpacity>
-            )}
-            
-            {['Order Placed', 'Accepted', 'Preparing'].includes(item.status) && (
-              <TouchableOpacity
-                style={[styles.actionBtn, { borderColor: theme.colors.error, borderWidth: 1, backgroundColor: 'rgba(244,67,54,0.1)' }]}
-                onPress={() => handleCancelOrder(item._id || item.id)}
-              >
-                <MaterialIcons name="cancel" size={16} color={theme.colors.error} />
-                <Text style={[styles.actionText, { color: theme.colors.error }]}>CANCEL</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-          
-          {item.status === 'Cancelled' && item.cancellationReason && (
-            <Text style={styles.cancelReasonText}>
-              CANCELLED: {item.cancellationReason}
+          {/* Itemized Dish List */}
+          <View style={styles.itemsContainer}>
+            <Text style={styles.itemsHeading}>
+              ORDER ITEMS ({item.items?.length || 0})
             </Text>
+            {item.items &&
+              item.items.map((orderItem, idx) => (
+                <View key={idx} style={styles.orderItemRow}>
+                  <View style={styles.qtyBadge}>
+                    <Text style={styles.orderItemQuantity}>{orderItem.quantity}×</Text>
+                  </View>
+                  <Text style={styles.orderItemName} numberOfLines={2}>
+                    {orderItem.name}
+                  </Text>
+                  <Text style={styles.orderItemPrice}>
+                    ₹{orderItem.price * orderItem.quantity}
+                  </Text>
+                </View>
+              ))}
+          </View>
+
+          {/* Total Row */}
+          <View style={styles.totalRow}>
+            <Text style={styles.totalLabel}>Order Total</Text>
+            <Text style={styles.totalAmount}>₹{item.totalAmount || 0}</Text>
+          </View>
+
+          {/* Thumb-Zone Actions */}
+          {(canUpdateStatus(item.status, 'Accepted') ||
+            canUpdateStatus(item.status, 'Preparing') ||
+            canUpdateStatus(item.status, 'Out for Delivery') ||
+            isCancelable) && (
+            <View style={styles.actionsRow}>
+              {isCancelable && (
+                <TouchableOpacity
+                  style={styles.cancelBtn}
+                  onPress={() => handleCancelOrder(item._id || item.id)}
+                  activeOpacity={0.8}
+                >
+                  <MaterialIcons name="close" size={18} color={theme.colors.partnerDanger} />
+                  <Text style={styles.cancelBtnText}>Cancel</Text>
+                </TouchableOpacity>
+              )}
+
+              {canUpdateStatus(item.status, 'Accepted') && (
+                <TouchableOpacity
+                  style={[styles.primaryActionBtn, { backgroundColor: theme.colors.partnerReady }]}
+                  onPress={() => handleStatusChange(item._id, 'Accepted')}
+                  activeOpacity={0.85}
+                >
+                  <MaterialIcons name="check-circle" size={20} color="#FFFFFF" />
+                  <Text style={styles.primaryActionText}>Accept Order</Text>
+                </TouchableOpacity>
+              )}
+
+              {canUpdateStatus(item.status, 'Preparing') && (
+                <TouchableOpacity
+                  style={[styles.primaryActionBtn, { backgroundColor: theme.colors.partnerPrimary }]}
+                  onPress={() => handleStatusChange(item._id, 'Preparing')}
+                  activeOpacity={0.85}
+                >
+                  <MaterialIcons name="restaurant" size={20} color="#FFFFFF" />
+                  <Text style={styles.primaryActionText}>Start Preparing</Text>
+                </TouchableOpacity>
+              )}
+
+              {canUpdateStatus(item.status, 'Out for Delivery') && (
+                <TouchableOpacity
+                  style={[styles.primaryActionBtn, { backgroundColor: theme.colors.partnerInfo }]}
+                  onPress={() => handleStatusChange(item._id, 'Out for Delivery')}
+                  activeOpacity={0.85}
+                >
+                  <MaterialIcons name="delivery-dining" size={20} color="#FFFFFF" />
+                  <Text style={styles.primaryActionText}>Ready for Delivery</Text>
+                </TouchableOpacity>
+              )}
+            </View>
           )}
-        </LinearGradient>
-      </MotiView>
+
+          {item.status === 'Cancelled' && item.cancellationReason && (
+            <View style={styles.cancelReasonBox}>
+              <MaterialIcons name="info-outline" size={16} color={theme.colors.partnerDanger} />
+              <Text style={styles.cancelReasonText}>
+                Reason: {item.cancellationReason}
+              </Text>
+            </View>
+          )}
+        </View>
+      </View>
     );
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor={theme.colors.background} />
+    <SafeAreaView style={styles.container} edges={['top']}>
+      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+
+      {/* Crisp Light Header */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Active Orders</Text>
-        <TouchableOpacity style={styles.refreshBtn} onPress={onRefresh} disabled={refreshing}>
-          <MaterialIcons name="refresh" size={24} color={theme.colors.primary} />
+        <View style={{ flex: 1 }}>
+          <View style={styles.headerTitleRow}>
+            <Text style={styles.headerTitle}>Live Orders</Text>
+            <View style={styles.livePill}>
+              <View style={styles.liveDot} />
+              <Text style={styles.liveText}>LIVE</Text>
+            </View>
+          </View>
+          <Text style={styles.headerSub}>
+            {counts.new > 0
+              ? `${counts.new} new order${counts.new === 1 ? '' : 's'} waiting to accept`
+              : `${orders.length} total order${orders.length === 1 ? '' : 's'}`}
+          </Text>
+        </View>
+
+        <TouchableOpacity
+          style={styles.refreshBtn}
+          onPress={onRefresh}
+          disabled={refreshing}
+          activeOpacity={0.75}
+        >
+          <MaterialIcons name="refresh" size={22} color={theme.colors.partnerPrimaryDark} />
         </TouchableOpacity>
       </View>
 
+      {/* Horizontal Status Filter Tabs */}
+      <View style={styles.tabsWrapper}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.tabsScroll}
+        >
+          {FILTER_TABS.map((tab) => {
+            const active = activeFilter === tab.key;
+            const count = counts[tab.key] || 0;
+            return (
+              <TouchableOpacity
+                key={tab.key}
+                style={[styles.filterTab, active && styles.filterTabActive]}
+                onPress={() => setActiveFilter(tab.key)}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.filterTabText, active && styles.filterTabTextActive]}>
+                  {tab.label}
+                </Text>
+                <View style={[styles.countPill, active && styles.countPillActive]}>
+                  <Text style={[styles.countText, active && styles.countTextActive]}>
+                    {count}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      </View>
+
       {loading ? (
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={theme.colors.primary} />
-          <Text style={styles.loadingText}>Fetching luxury orders...</Text>
+        <View style={styles.centerBox}>
+          <ActivityIndicator size="large" color={theme.colors.partnerPrimary} />
+          <Text style={styles.loadingText}>Fetching kitchen orders...</Text>
         </View>
       ) : (
         <FlatList
-          data={orders}
+          data={filteredOrders}
           renderItem={renderOrder}
-          keyExtractor={(item, index) => item.orderId ? item.orderId : `${item.id}_${index}`}
+          keyExtractor={(item, index) =>
+            item.orderId ? item.orderId : `${item._id || item.id}_${index}`
+          }
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.colors.primary} />
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={theme.colors.partnerPrimary}
+              colors={[theme.colors.partnerPrimary]}
+            />
           }
           ListEmptyComponent={
             <View style={styles.emptyContainer}>
-              <MaterialIcons name="receipt" size={64} color={theme.colors.textSecondary} />
-              <Text style={styles.emptyText}>Standing By</Text>
-              <Text style={styles.emptySubtext}>New gourmet orders will appear here</Text>
+              <View style={styles.emptyIconWrap}>
+                <MaterialIcons name="receipt-long" size={38} color={theme.colors.partnerPrimaryDark} />
+              </View>
+              <Text style={styles.emptyText}>
+                {activeFilter === 'all' ? 'No orders yet' : 'No orders in this tab'}
+              </Text>
+              <Text style={styles.emptySubtext}>
+                {activeFilter === 'all'
+                  ? 'New incoming orders will ring and appear here automatically.'
+                  : 'Switch filter tabs or pull down to refresh.'}
+              </Text>
             </View>
           }
           contentContainerStyle={styles.listContainer}
           showsVerticalScrollIndicator={false}
         />
       )}
-      
-      {/* Cancel Order Modal */}
+
+      {/* Crisp Light Cancel Order Modal */}
       <Modal
         visible={cancelModalVisible}
         transparent
         animationType="fade"
         onRequestClose={() => setCancelModalVisible(false)}
       >
-        <BlurView intensity={30} tint="dark" style={styles.modalOverlay}>
-          <MotiView 
-            from={{ opacity: 0, scale: 0.9 }} 
-            animate={{ opacity: 1, scale: 1 }} 
-            style={styles.modalContent}
-          >
-            <View style={[StyleSheet.absoluteFillObject, { backgroundColor: theme.colors.surface, borderRadius: 16 }]} />
-            <Text style={styles.modalTitle}>Cancel Order</Text>
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View style={styles.modalIcon}>
+                <MaterialIcons name="cancel" size={22} color={theme.colors.partnerDanger} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>Cancel Order</Text>
+                <Text style={styles.modalSubtitle}>Tell the customer why it's cancelled</Text>
+              </View>
+            </View>
+
             <TextInput
               style={styles.modalInput}
-              placeholder="State your reason for cancellation"
-              placeholderTextColor={theme.colors.textSecondary}
+              placeholder="e.g., Item out of stock or kitchen closed"
+              placeholderTextColor={theme.colors.textTertiary}
               value={cancelReason}
               onChangeText={setCancelReason}
               multiline
             />
+
             <View style={styles.modalActions}>
-              <TouchableOpacity style={styles.modalButton} onPress={confirmCancelOrder}>
-                <LinearGradient colors={[theme.colors.error, '#B71C1C']} style={StyleSheet.absoluteFillObject} />
-                <Text style={styles.modalButtonText}>CONFIRM ABORT</Text>
+              <TouchableOpacity
+                style={styles.modalCancelBtn}
+                onPress={() => setCancelModalVisible(false)}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.modalCancelText}>Keep Order</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={[styles.modalButton, { backgroundColor: 'transparent', borderWidth: 1, borderColor: theme.colors.textSecondary }]} onPress={() => setCancelModalVisible(false)}>
-                <Text style={[styles.modalButtonText, { color: theme.colors.textSecondary }]}>DISMISS</Text>
+              <TouchableOpacity
+                style={styles.modalConfirmBtn}
+                onPress={confirmCancelOrder}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.modalConfirmText}>Confirm Cancel</Text>
               </TouchableOpacity>
             </View>
-          </MotiView>
-        </BlurView>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
-  container: { 
-    flex: 1, 
-    backgroundColor: theme.colors.background
+  container: {
+    flex: 1,
+    backgroundColor: theme.colors.partnerCanvas,
   },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: 20,
-    backgroundColor: theme.colors.background,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
-    borderBottomColor: theme.colors.border,
-    paddingTop: 60,
+    borderBottomColor: theme.colors.partnerBorder,
   },
-  headerTitle: { 
-    fontSize: 28, 
-    fontWeight: '900', 
+  headerTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  headerTitle: {
+    fontSize: 22,
+    fontWeight: '900',
     color: theme.colors.text,
-    letterSpacing: 1,
+    letterSpacing: -0.4,
+  },
+  livePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: theme.colors.partnerReadyLight,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 10,
+  },
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: theme.colors.partnerReady,
+  },
+  liveText: {
+    fontSize: 10,
+    fontWeight: '900',
+    color: theme.colors.partnerReady,
+    letterSpacing: 0.4,
+  },
+  headerSub: {
+    fontSize: 12.5,
+    color: theme.colors.textSecondary,
+    marginTop: 2,
+    fontWeight: '600',
   },
   refreshBtn: {
-    padding: 8,
-    backgroundColor: 'rgba(212, 175, 55, 0.1)',
-    borderRadius: 8,
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: theme.colors.partnerPrimaryLight,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  loadingContainer: {
+  tabsWrapper: {
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.partnerBorder,
+  },
+  tabsScroll: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  filterTab: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 20,
+    backgroundColor: theme.colors.partnerCanvas,
+    borderWidth: 1,
+    borderColor: theme.colors.partnerBorder,
+  },
+  filterTabActive: {
+    backgroundColor: theme.colors.partnerPrimaryLight,
+    borderColor: theme.colors.partnerPrimary,
+  },
+  filterTabText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: theme.colors.textSecondary,
+  },
+  filterTabTextActive: {
+    color: theme.colors.partnerPrimaryDark,
+    fontWeight: '800',
+  },
+  countPill: {
+    minWidth: 20,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 5,
+    backgroundColor: '#E5E9EF',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  countPillActive: {
+    backgroundColor: theme.colors.partnerPrimary,
+  },
+  countText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: theme.colors.textSecondary,
+    fontVariant: ['tabular-nums'],
+  },
+  countTextActive: {
+    color: '#FFFFFF',
+  },
+  centerBox: {
     flex: 1,
     justifyContent: 'center',
-    alignItems: 'center'
+    alignItems: 'center',
+    padding: 24,
   },
   loadingText: {
-    fontSize: 16,
+    fontSize: 14.5,
     color: theme.colors.textSecondary,
-    marginTop: 10,
-    letterSpacing: 2,
-    textTransform: 'uppercase',
+    marginTop: 12,
+    fontWeight: '600',
   },
   listContainer: {
     padding: 16,
-    paddingBottom: 40,
+    paddingBottom: 36,
   },
-  orderCard: { 
-    borderRadius: 16, 
-    padding: 20, 
-    marginBottom: 20, 
+  orderCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
     borderWidth: 1,
-    borderColor: theme.colors.border,
-    elevation: 8,
-    shadowColor: theme.colors.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 10,
-    overflow: 'hidden'
+    borderColor: theme.colors.partnerBorder,
+    marginBottom: 14,
+    overflow: 'hidden',
+    ...theme.shadow.sm,
   },
-  orderHeader: { 
-    flexDirection: 'row', 
-    justifyContent: 'space-between', 
+  statusStrip: {
+    height: 4,
+    width: '100%',
+  },
+  orderInner: {
+    padding: 16,
+  },
+  orderHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'flex-start',
-    marginBottom: 16,
-    paddingBottom: 16,
+    paddingBottom: 12,
     borderBottomWidth: 1,
-    borderBottomColor: theme.colors.border,
+    borderBottomColor: '#F1F3F6',
+    marginBottom: 12,
+    gap: 8,
   },
-  orderInfo: {
-    flex: 1
-  },
-  orderId: { 
-    fontWeight: '900', 
-    color: theme.colors.text,
+  orderId: {
     fontSize: 18,
-    marginBottom: 6,
-    letterSpacing: 1,
+    fontWeight: '900',
+    color: theme.colors.text,
+    letterSpacing: -0.2,
+    fontVariant: ['tabular-nums'],
   },
   orderTime: {
     fontSize: 12,
-    color: theme.colors.textSecondary,
-    fontWeight: '600'
+    color: theme.colors.textTertiary,
+    marginTop: 2,
+    fontWeight: '600',
   },
-  statusBadge: { 
+  statusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 5,
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 20,
+    paddingVertical: 5,
+    borderRadius: 10,
   },
-  statusText: { 
-    fontSize: 10, 
-    fontWeight: 'bold',
-    marginLeft: 6,
-    letterSpacing: 1,
+  statusText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 0.4,
   },
-  customerInfo: {
-    marginBottom: 20,
+  customerCard: {
+    backgroundColor: theme.colors.partnerCanvas,
+    borderRadius: 12,
+    padding: 11,
+    marginBottom: 14,
   },
-  customerName: { 
+  customerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 8,
+  },
+  customerAvatar: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: theme.colors.partnerBorder,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  customerInitials: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: theme.colors.partnerPrimaryDark,
+  },
+  customerName: {
+    fontSize: 14.5,
+    fontWeight: '800',
     color: theme.colors.text,
-    fontWeight: 'bold',
-    fontSize: 16,
-    marginBottom: 6
   },
-  customerPhone: { 
-    color: theme.colors.textSecondary,
-    fontSize: 14,
-    marginBottom: 4
+  phoneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 1,
   },
-  customerAddress: { 
+  customerPhone: {
+    fontSize: 12.5,
     color: theme.colors.textSecondary,
-    fontSize: 13,
-    lineHeight: 20,
+    fontWeight: '600',
+  },
+  addressRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 5,
+  },
+  customerAddress: {
+    flex: 1,
+    fontSize: 12.5,
+    color: theme.colors.textSecondary,
+    lineHeight: 17,
   },
   itemsContainer: {
-    marginBottom: 20,
-    backgroundColor: theme.colors.surfaceVariant,
-    padding: 16,
-    borderRadius: 8,
-  },
-  itemsTitle: {
-    fontWeight: '900',
-    color: theme.colors.text,
     marginBottom: 12,
-    fontSize: 14,
-    letterSpacing: 1.5,
+  },
+  itemsHeading: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: theme.colors.textTertiary,
+    letterSpacing: 0.6,
+    marginBottom: 10,
   },
   orderItemRow: {
     flexDirection: 'row',
-    justifyContent: 'flex-start',
     alignItems: 'center',
-    marginBottom: 8,
+    marginBottom: 9,
+    gap: 10,
+  },
+  qtyBadge: {
+    minWidth: 34,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: theme.colors.partnerPrimaryLight,
+    borderWidth: 1,
+    borderColor: '#FFD9B8',
+    alignItems: 'center',
   },
   orderItemQuantity: {
-    color: theme.colors.primary,
-    fontWeight: 'bold',
-    width: 30,
     fontSize: 14,
+    fontWeight: '900',
+    color: theme.colors.partnerPrimaryDark,
+    fontVariant: ['tabular-nums'],
   },
   orderItemName: {
     flex: 1,
-    color: theme.colors.text,
     fontSize: 15,
+    fontWeight: '700',
+    color: theme.colors.text,
   },
   orderItemPrice: {
+    fontSize: 14.5,
+    fontWeight: '800',
     color: theme.colors.text,
-    fontWeight: 'bold',
-    fontSize: 15,
+    fontVariant: ['tabular-nums'],
   },
-  orderTotal: {
+  totalRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 20,
-    paddingTop: 16,
+    paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: theme.colors.border
+    borderTopColor: '#F1F3F6',
+    marginBottom: 14,
   },
   totalLabel: {
-    fontWeight: 'bold',
+    fontSize: 13.5,
+    fontWeight: '700',
     color: theme.colors.textSecondary,
-    fontSize: 12,
-    letterSpacing: 1,
   },
-  totalText: {
-    fontWeight: '900',
-    color: theme.colors.primary,
+  totalAmount: {
     fontSize: 22,
+    fontWeight: '900',
+    color: theme.colors.text,
+    fontVariant: ['tabular-nums'],
   },
-  actions: { 
-    flexDirection: 'row', 
-    flexWrap: 'wrap',
-    gap: 12
+  actionsRow: {
+    flexDirection: 'row',
+    gap: 10,
   },
-  actionBtn: { 
+  cancelBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 8, 
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    marginRight: 0,
-    flex: 1,
-    justifyContent: 'center'
+    justifyContent: 'center',
+    gap: 4,
+    height: 48,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    backgroundColor: theme.colors.partnerDangerLight,
+    borderWidth: 1,
+    borderColor: '#FECACA',
   },
-  actionText: { 
-    fontWeight: 'bold',
-    marginLeft: 6,
-    fontSize: 12,
-    letterSpacing: 1,
+  cancelBtnText: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: theme.colors.partnerDanger,
+  },
+  primaryActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    height: 48,
+    borderRadius: 12,
+  },
+  primaryActionText: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  cancelReasonBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginTop: 10,
+    padding: 11,
+    backgroundColor: theme.colors.partnerDangerLight,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  cancelReasonText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#991B1B',
+    lineHeight: 17,
   },
   emptyContainer: {
     alignItems: 'center',
-    paddingVertical: 60
+    paddingVertical: 72,
+    paddingHorizontal: 28,
   },
-  emptyText: { 
-    color: theme.colors.text, 
-    fontSize: 20,
-    fontWeight: 'bold',
-    marginTop: 20,
-    letterSpacing: 1,
+  emptyIconWrap: {
+    width: 72,
+    height: 72,
+    borderRadius: 22,
+    backgroundColor: theme.colors.partnerPrimaryLight,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  emptyText: {
+    fontSize: 19,
+    fontWeight: '800',
+    color: theme.colors.text,
+    marginBottom: 6,
   },
   emptySubtext: {
+    fontSize: 13.5,
     color: theme.colors.textSecondary,
-    fontSize: 14,
-    marginTop: 8
-  },
-  cancelReasonText: {
-    color: theme.colors.error,
-    fontWeight: '600',
-    marginTop: 16,
-    fontSize: 13,
-    padding: 12,
-    backgroundColor: 'rgba(244,67,54,0.1)',
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: 'rgba(244,67,54,0.3)',
+    textAlign: 'center',
+    lineHeight: 19,
   },
   modalOverlay: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    backgroundColor: 'rgba(15, 23, 42, 0.35)',
+    padding: 20,
   },
-  modalContent: {
-    width: '85%',
-    padding: 24,
-    borderRadius: 16,
+  modalCard: {
+    width: '100%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
     borderWidth: 1,
-    borderColor: theme.colors.border,
-    overflow: 'hidden',
+    borderColor: theme.colors.partnerBorder,
+    padding: 20,
+    ...theme.shadow.md,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginBottom: 16,
+  },
+  modalIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: theme.colors.partnerDangerLight,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   modalTitle: {
-    fontSize: 20,
-    fontWeight: '900',
-    marginBottom: 16,
-    color: theme.colors.error,
-    textAlign: 'center',
-    letterSpacing: 1,
+    fontSize: 18,
+    fontWeight: '800',
+    color: theme.colors.text,
+  },
+  modalSubtitle: {
+    fontSize: 12.5,
+    color: theme.colors.textSecondary,
+    marginTop: 1,
   },
   modalInput: {
-    backgroundColor: 'rgba(0,0,0,0.3)',
+    backgroundColor: theme.colors.partnerCanvas,
     borderWidth: 1,
-    borderColor: theme.colors.border,
-    borderRadius: 8,
-    padding: 16,
-    minHeight: 100,
-    fontSize: 16,
+    borderColor: theme.colors.partnerBorder,
+    borderRadius: 14,
+    padding: 14,
+    minHeight: 104,
+    fontSize: 14.5,
     color: theme.colors.text,
-    marginBottom: 24,
     textAlignVertical: 'top',
+    marginBottom: 18,
   },
   modalActions: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 12,
+    gap: 10,
   },
-  modalButton: {
+  modalCancelBtn: {
     flex: 1,
-    paddingVertical: 14,
-    borderRadius: 8,
-    alignItems: 'center',
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: theme.colors.partnerCanvas,
+    borderWidth: 1,
+    borderColor: theme.colors.partnerBorder,
     justifyContent: 'center',
-    overflow: 'hidden',
+    alignItems: 'center',
   },
-  modalButtonText: {
-    color: 'white',
-    fontWeight: 'bold',
+  modalCancelText: {
     fontSize: 14,
-    letterSpacing: 1,
+    fontWeight: '700',
+    color: theme.colors.textSecondary,
+  },
+  modalConfirmBtn: {
+    flex: 1.2,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: theme.colors.partnerDanger,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  modalConfirmText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#FFFFFF',
   },
 });
 
-export default VendorOrdersScreen; 
+export default VendorOrdersScreen;

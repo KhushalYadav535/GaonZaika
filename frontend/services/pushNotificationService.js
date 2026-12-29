@@ -4,7 +4,7 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-// Configure notification behavior
+// Configure notification behavior — show alert, play sound, set badge always
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowAlert: true,
@@ -13,16 +13,32 @@ Notifications.setNotificationHandler({
   }),
 });
 
-// Create notification channel for Android
+// Create notification channels for Android
 const createNotificationChannel = async () => {
   if (Platform.OS === 'android') {
+    // General order status updates (HIGH importance)
     await Notifications.setNotificationChannelAsync('order-notifications', {
       name: 'Order Notifications',
-      description: 'Notifications for new orders and order updates',
+      description: 'Notifications for order status updates',
       importance: Notifications.AndroidImportance.HIGH,
       vibrationPattern: [0, 250, 250, 250],
-      lightColor: '#FF231F7C',
+      lightColor: '#FF6B35',
       sound: 'default',
+    });
+
+    // New order alert for vendors — MAX importance so phone rings loudly
+    await Notifications.setNotificationChannelAsync('new-order-alert', {
+      name: 'New Order Alert',
+      description: 'High-priority alerts when a new customer order arrives',
+      importance: Notifications.AndroidImportance.MAX,
+      vibrationPattern: [0, 500, 300, 500, 300, 500],
+      lightColor: '#FF6B35',
+      sound: 'default',
+      audioAttributes: {
+        usage: Notifications.AndroidAudioUsage.ALARM,
+        contentType: Notifications.AndroidAudioContentType.SONIFICATION,
+      },
+      bypassDnd: true,
     });
   }
 };
@@ -37,6 +53,13 @@ class PushNotificationService {
   // Initialize push notifications
   async initialize() {
     try {
+      // Expo Go does not support remote push notifications starting from SDK 53
+      const { isRunningInExpoGo } = require('expo');
+      if (isRunningInExpoGo && isRunningInExpoGo()) {
+        console.log('📱 Running in Expo Go: Remote push notifications are disabled in Expo Go. Standalone/EAS build will handle push notifications.');
+        return false;
+      }
+
       // Create notification channel first
       await createNotificationChannel();
       
@@ -66,13 +89,20 @@ class PushNotificationService {
         (Constants?.manifest?.extra?.eas?.projectId) ||
         null;
 
-      // Get the token (provide projectId only if available to avoid invalid uuid errors)
-      const token = projectId
-        ? await Notifications.getExpoPushTokenAsync({ projectId })
-        : await Notifications.getExpoPushTokenAsync();
-
-      this.expoPushToken = token.data;
-      console.log('Expo push token:', this.expoPushToken);
+      // Always fetch real Expo push token (FCM is configured via google-services.json)
+      // This token is required for push notifications to actually be delivered
+      try {
+        const token = projectId
+          ? await Notifications.getExpoPushTokenAsync({ projectId })
+          : await Notifications.getExpoPushTokenAsync();
+        
+        this.expoPushToken = token.data;
+        console.log('✅ Expo push token obtained:', this.expoPushToken?.substring(0, 30) + '...');
+      } catch (tokenError) {
+        console.error('❌ Failed to get Expo push token:', tokenError.message);
+        // Don't block the app — just log the error
+        return false;
+      }
 
       // Save token to AsyncStorage
       await AsyncStorage.setItem('expoPushToken', this.expoPushToken);
